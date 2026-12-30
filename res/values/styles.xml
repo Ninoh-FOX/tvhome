@@ -1,0 +1,4 @@
+<resources><style name="Home" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+<item name="android:windowBackground">@color/bg</item><item name="android:windowAnimationStyle">@null</item></style>
+<style name="Panel" parent="@android:style/Theme.Translucent.NoTitleBar.Fullscreen"><item name="android:windowAnimationStyle">@null</item></style>
+<color name="bg">#FF111214</color><string name="keys_desc">Hace que el botón de ajustes del mando abra los ajustes de la tele. No lee la pantalla.</string></resources>

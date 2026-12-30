@@ -1,0 +1,7 @@
+out/
+*.apk
+*.idsig
+*.jks
+sign.pass
+tv.local
+res/drawable-nodpi/avatar.png
