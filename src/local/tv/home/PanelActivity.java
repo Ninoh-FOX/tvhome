@@ -33,7 +33,7 @@ public class PanelActivity extends Activity {
         setContentView(v = new Panel(this)); v.requestFocus();
     }
     private void add(int icon, String n, String s, Runnable r) {
-        Item i = new Item(); i.icon = icon; i.name = n; i.sub = s; i.run = r; if (icon != 0) i.d = getDrawable(icon); items.add(i);
+        Item i = new Item(); i.icon = icon; i.name = n; i.sub = s; i.run = r; if (icon != 0) i.d = getDrawable(icon).mutate(); items.add(i);
     }
     private void go(String action) {
         Intent i = new Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -46,11 +46,14 @@ public class PanelActivity extends Activity {
         catch (Exception e) { Log.w(Model.TAG, "panel " + action, e); }
     }
     /** Cambia un instante de modo de imagen en la entrada actual para que la tele recargue el perfil. */
+    private static boolean applying; // dos seguidas tomarian por bueno el modo provisional
     static void reapply(Context c) {
+        if (applying) return;
         final ContentResolver cr = c.getContentResolver(); final String K = "picture_mode";
         final int was = Settings.Global.getInt(cr, K, -1); if (was < 0) return;
         try { Settings.Global.putInt(cr, K, was == 1 ? 2 : 1); } catch (SecurityException e) { return; }
-        new Handler(Looper.getMainLooper()).postDelayed(() -> Settings.Global.putInt(cr, K, was), 1200);
+        applying = true;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> { applying = false; Settings.Global.putInt(cr, K, was); }, 1200);
     }
     @Override protected void onStart() {
         super.onStart();
@@ -66,7 +69,7 @@ public class PanelActivity extends Activity {
     final class Panel extends View {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG); private final RectF r = new RectF();
         private final Typeface med = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-        private int ix; private long t0;
+        private int ix; private long t0, at; private String hour, day;
         Panel(Context c) { super(c); setFocusable(true); setFocusableInTouchMode(true); setDefaultFocusHighlightEnabled(false); }
         @Override public boolean onKeyDown(int k, KeyEvent e) {
             int was = ix;
@@ -88,9 +91,10 @@ public class PanelActivity extends Activity {
             p.setShader(null); p.setColor((int) (0x80 * e) << 24); c.drawRect(0, 0, 1280, 720, p);
             c.translate((1 - e) * 420, 0);
             p.setColor(0xFF1E2023); r.set(850, 20, 1260, 700); c.drawRoundRect(r, 28, 28, p);
-            Date d = new Date();
-            text(c, new java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(d), 882, 78, 34, 0xFFE8EAED, true);
-            text(c, new java.text.SimpleDateFormat("EEEE, d 'de' MMMM", new Locale("es")).format(d), 984, 75, 17, 0xFF9AA0A6, false);
+            long min = System.currentTimeMillis() / 60000;
+            if (min != at) { at = min; Date d = new Date(); hour = new java.text.SimpleDateFormat("HH:mm", Locale.getDefault()).format(d); day = new java.text.SimpleDateFormat("EEEE, d 'de' MMMM", new Locale("es")).format(d); }
+            text(c, hour, 882, 78, 34, 0xFFE8EAED, true);
+            text(c, day, 984, 75, 17, 0xFF9AA0A6, false);
             for (int i = 0; i < items.size(); i++) {
                 Item q = items.get(i); float y = 102 + i * 65; boolean o = i == ix; String sub = i == 0 ? net.toString() : q.sub;
                 if (o) { p.setColor(0xFFF1F3F4); r.set(866, y, 1244, y + 60); c.drawRoundRect(r, 30, 30, p); }

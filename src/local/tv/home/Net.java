@@ -14,12 +14,12 @@ final class Net {
     }
     /** Devuelve true si cambia algo visible. */
     boolean set(NetworkCapabilities k) {
-        String was = toString();
+        boolean o = on, i = internet, w = wifi; int l = level;
         on = k != null; internet = on && k.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
         wifi = !on || k.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
         int s = on ? k.getSignalStrength() : -127;
         level = !on ? 0 : !wifi || s == NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED || s >= -62 ? 3 : s >= -74 ? 2 : 1;
-        return !was.equals(toString());
+        return o != on || i != internet || w != wifi || l != level;
     }
     @Override public String toString() {
         return !on ? "Sin conexión" : !internet ? "Conectado, sin internet" : !wifi ? "Conectado por cable"
@@ -36,5 +36,6 @@ final class Net {
         }
         if (!on) { p.setColor(warn); p.setStrokeWidth(3); c.drawLine(x - 11, y - 19, x + 11, y + 2, p); }
         else if (!internet) { p.setColor(warn); c.drawRect(x + 12, y - 12, x + 15, y - 4, p); c.drawRect(x + 12, y - 2, x + 15, y + 1, p); }
+        p.setAlpha(255); // el pincel es compartido
     }
 }

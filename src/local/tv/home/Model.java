@@ -53,7 +53,7 @@ final class Model {
         LinkedHashMap<Long, Row> chans = new LinkedHashMap<>();
         try { next = watchNext(by); } catch (Exception e) { Log.w(TAG, "watch_next", e); }
         try { chans = previews(by); } catch (Exception e) { Log.w(TAG, "preview", e); }
-        rank(chans.values(), seen);
+        colsOf = null; Map<String, String> texts = new HashMap<>(); rank(chans.values(), seen, texts);
         Log.i(TAG, "listas:" + stamp);
         List<Row> anime = new ArrayList<>(); // filas "Porque has visto...": van en Series
         if (by.containsKey(Recs.CR)) {
@@ -74,7 +74,7 @@ final class Model {
                 : a.app.pkg.compareTo(b.app.pkg));
 
         App cr = by.get(Recs.CR); if (cr == null || usageOk && now - cr.lastUsed >= USED_WINDOW) anime.clear();
-        List<Row> films = movies.rows(seen, rows), mixed = mix(rows, anime, films);
+        List<Row> films = movies.rows(seen, rows, texts), mixed = mix(rows, anime, films);
         Page home = new Page(), mov = new Page(), ser = new Page(), ap = new Page();
         home.hero = mov.hero = ser.hero = true;
         addMix(home, "Qué ver en tus aplicaciones", mixed, 0);
@@ -181,12 +181,12 @@ final class Model {
         Collections.sort(l, (x, y) -> x.lastUsed != y.lastUsed && !all ? Long.compare(y.lastUsed, x.lastUsed) : x.label.compareTo(y.label));
         return l;
     }
-    private Bitmap inIcon;
+    private volatile Bitmap inIcon; // sin el cerrojo de load(): lo pide tambien la pantalla
     private Bitmap inputIcon() {
         if (inIcon != null) return inIcon;
         Bitmap b = Bitmap.createBitmap(116, 116, Bitmap.Config.ARGB_8888); Canvas v = new Canvas(b);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG); p.setColor(0xFF2B5CB8); v.drawCircle(58, 58, 58, p);
-        Drawable d = c.getDrawable(R.drawable.ic_input); d.setBounds(30, 30, 86, 86); d.draw(v);
+        Drawable d = c.getDrawable(R.drawable.ic_input).mutate(); d.setTint(0xFFFFFFFF); d.setBounds(30, 30, 86, 86); d.draw(v);
         return inIcon = b;
     }
 
@@ -223,6 +223,7 @@ final class Model {
                 out.put(pkg, a);
             }
         }
+        iconCache.values().retainAll(new HashSet<>(out.values())); // fuera iconos de versiones viejas y apps quitadas
         // Orden: el guardado por el usuario; lo nuevo, al final
         List<App> res = new ArrayList<>();
         for (String s : sp.getString("order", DEFAULT_ORDER).split(",")) { App a = out.remove(s); if (a != null) res.add(a); }
@@ -257,7 +258,7 @@ final class Model {
                 if (ban != null && pm.getApplicationIcon(ri.activityInfo.packageName) == null) { use = ban; h = w * 9 / 16; }
                 Bitmap t = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888);
                 use.setBounds(0, 0, 48, 48); use.draw(new Canvas(t));
-                int corner = t.getPixel(4, 24);
+                int corner = t.getPixel(4, 24); t.recycle();
                 if (Color.alpha(corner) > 240) { q.drawColor(corner); w = h = S; } else q.drawColor(0xFFFFFFFF);
                 use.setBounds((int) ((S - w) / 2), (int) ((S - h) / 2), (int) ((S + w) / 2), (int) ((S + h) / 2));
                 use.draw(q);
@@ -269,8 +270,11 @@ final class Model {
     }
 
     // ---- contenido publicado por las apps
-    private static String s(Cursor q, String k) { int i = q.getColumnIndex(k); return i < 0 ? null : q.getString(i); }
-    private static long n(Cursor q, String k) { int i = q.getColumnIndex(k); return i < 0 || q.isNull(i) ? 0 : q.getLong(i); }
+    // buscar una columna por nombre recorre toda la lista: se hace una vez por consulta. Solo se usa dentro de load()
+    private static Cursor colsOf; private static final Map<String, Integer> cols = new HashMap<>();
+    private static int col(Cursor q, String k) { if (colsOf != q) { colsOf = q; cols.clear(); } Integer i = cols.get(k); if (i == null) cols.put(k, i = q.getColumnIndex(k)); return i; }
+    private static String s(Cursor q, String k) { int i = col(q, k); return i < 0 ? null : q.getString(i); }
+    private static long n(Cursor q, String k) { int i = col(q, k); return i < 0 || q.isNull(i) ? 0 : q.getLong(i); }
 
     private static int num(String s) { try { return s == null ? 0 : Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return 0; } }
 
@@ -311,21 +315,22 @@ final class Model {
             + "despues antes todos todas nuevo nueva nuevos nuevas hacer tiene tienen puede pueden vida mundo serie series pelicula "
             + "hace horas dias semana semanas meses years their there which while after before about where these those other from with "
             + "that this into they them have been will when world life series season episode temporada episodio capitulo").split(" ")));
+    static final java.util.regex.Pattern MARKS = java.util.regex.Pattern.compile("\\p{M}"), WORD = java.util.regex.Pattern.compile("[^a-z0-9]+");
     static Set<String> words(String x) {
         Set<String> o = new HashSet<>();
-        x = java.text.Normalizer.normalize(x.toLowerCase(Locale.ROOT), java.text.Normalizer.Form.NFD).replaceAll("\\p{M}", "");
-        for (String w : x.split("[^a-z0-9]+")) if (w.length() >= 4 && !COMMON.contains(w)) o.add(w);
+        x = MARKS.matcher(java.text.Normalizer.normalize(x.toLowerCase(Locale.ROOT), java.text.Normalizer.Form.NFD)).replaceAll("");
+        for (String w : WORD.split(x)) if (w.length() >= 4 && !COMMON.contains(w)) o.add(w);
         return o;
     }
     /** Ordena cada fila por parecido con lo que se esta viendo; las palabras raras pesan mas y lo reciente tambien. */
-    private static void rank(Collection<Row> rows, List<Card> seen) {
+    private static void rank(Collection<Row> rows, List<Card> seen, Map<String, String> texts) {
         Map<String, Integer> df = new HashMap<>();
         for (Row r : rows) for (Card k : r.cards) for (String w : k.words) df.merge(w, 1, Integer::sum);
         Set<String> titles = new HashSet<>();
         for (Card k : seen) titles.add(k.title.toLowerCase(Locale.ROOT));
         for (Row r : rows) {
-            for (Iterator<Card> i = r.cards.iterator(); i.hasNext(); )
-                if (titles.contains(i.next().title.toLowerCase(Locale.ROOT))) i.remove(); // ya esta en Seguir viendo
+            for (Iterator<Card> i = r.cards.iterator(); i.hasNext(); ) { Card k = i.next();
+                if (titles.contains(k.title.toLowerCase(Locale.ROOT))) { i.remove(); if (k.movie) texts.putIfAbsent(Movies.flat(k.title), Movies.text(k)); } } // ya esta en Seguir viendo; su sinopsis sirve para comparar
             for (int n = 0; n < r.cards.size(); n++) {
                 Card k = r.cards.get(n); k.pos = n; k.score = -n * .02f; // a igualdad, el orden que propone la app
                 for (int j = 0; j < seen.size() && j < 15; j++) for (String w : seen.get(j).words)
@@ -365,7 +370,7 @@ final class Model {
 
     private LinkedHashMap<Long, Row> previews(Map<String, App> by) {
         LinkedHashMap<Long, Row> m = new LinkedHashMap<>();
-        TreeMap<String, long[]> st = new TreeMap<>(); // app -> numero de fichas e id mas alto: si sube, ha publicado de nuevo
+        Set<String> no = noSet(); TreeMap<String, long[]> st = new TreeMap<>(); // app -> numero de fichas e id mas alto: si sube, ha publicado de nuevo
         try (Cursor q = c.getContentResolver().query(Uri.parse("content://android.media.tv/channel"),
                 new String[]{"_id", "package_name", "type", "display_name"}, null, null, null)) {
             while (q != null && q.moveToNext()) {
@@ -384,7 +389,7 @@ final class Model {
                 z[0]++; z[1] = Math.max(z[1], n(q, "_id"));
                 Row r = m.get(n(q, "channel_id"));
                 if (r == null || r.cards.size() >= 150 || n(q, "browsable") == 0) continue;
-                Card k = card(q, by); if (k == null || unwanted(k)) continue;
+                Card k = card(q, by); if (k == null || unwanted(no, k.pkg, k.title, k.intent)) continue;
                 // Netflix marca todo como episodio y Prime como clip: se deduce por las marcas y la descripcion
                 boolean nf = k.pkg.equals("com.netflix.ninja"), pv = k.pkg.startsWith("com.amazon.amazonvideo");
                 if (nf || pv) {
@@ -401,16 +406,17 @@ final class Model {
 
     // ---- preferencias
     /** "No me interesa": se guarda por titulo y, en Crunchyroll, tambien por serie (el titulo cambia de una lista a otra). */
-    private static String[] ids(Card k) {
-        String t = k.pkg + "|" + k.title.trim().toLowerCase(Locale.ROOT);
-        return k.pkg.equals(Recs.CR) ? new String[]{t, k.pkg + "|" + k.intent} : new String[]{t};
+    private static String[] ids(String pkg, String title, String intent) {
+        String t = pkg + "|" + title.trim().toLowerCase(Locale.ROOT);
+        return pkg.equals(Recs.CR) ? new String[]{t, pkg + "|" + intent} : new String[]{t};
     }
-    private Set<String> noSet() { return sp.getStringSet("no", Collections.<String>emptySet()); }
-    boolean unwanted(Card k) { Set<String> no = noSet(); for (String i : ids(k)) if (no.contains(i)) return true; return false; }
+    Set<String> noSet() { return sp.getStringSet("no", Collections.<String>emptySet()); }
+    boolean unwanted(Card k) { return unwanted(noSet(), k.pkg, k.title, k.intent); }
+    static boolean unwanted(Set<String> no, String pkg, String title, String intent) { if (no.isEmpty()) return false; for (String i : ids(pkg, title, intent)) if (no.contains(i)) return true; return false; }
     int unwantedCount() { return sp.getInt("noN", 0); }
     void reject(Card k) {
         if (unwanted(k)) return;
-        Set<String> no = new HashSet<>(noSet()); no.addAll(Arrays.asList(ids(k)));
+        Set<String> no = new HashSet<>(noSet()); no.addAll(Arrays.asList(ids(k.pkg, k.title, k.intent)));
         sp.edit().putStringSet("no", no).putInt("noN", unwantedCount() + 1).apply();
     }
     void restoreRejected() { sp.edit().remove("no").remove("noN").apply(); }

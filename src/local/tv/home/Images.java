@@ -34,18 +34,18 @@ final class Images {
 
     /** Devuelve la imagen si esta en memoria; si no, la pide y avisa cuando llegue. */
     Img get(final String url, final int w, final int h) {
-        if (url == null || url.isEmpty()) return null;
+        if (paused || url == null || url.isEmpty()) return null;
         final String k = w + "|" + url;
         Img i = mem.get(k);
         if (i != null) return i;
         Long f = failed.get(k);
         if (f != null && SystemClock.elapsedRealtime() - f < 60000) return null;
         if (busy.add(k)) ex.execute(() -> {
-            Img r = null;
-            try { r = load(url, w, h); } catch (Throwable t) { android.util.Log.w(Model.TAG, "imagen " + Uri.parse(url).getHost() + " " + t); }
+            Img r = null; final boolean skipped = paused;
+            try { if (!skipped) r = load(url, w, h); } catch (Throwable t) { android.util.Log.w(Model.TAG, "imagen " + Uri.parse(url).getHost() + " " + t); }
             final Img done = r;
             main.post(() -> {
-                busy.remove(k);
+                busy.remove(k); if (skipped && !paused) { changed.run(); return; } if (paused) return; // fuera de Inicio no se vuelve a llenar la memoria
                 if (done != null) { done.at = SystemClock.uptimeMillis(); mem.put(k, done); failed.remove(k); }
                 else failed.put(k, SystemClock.elapsedRealtime());
                 changed.run();
@@ -54,15 +54,18 @@ final class Images {
         return null;
     }
 
-    void trim(int bytes) { mem.trimToSize(bytes); }
+    private volatile boolean paused;
+    void pause() { paused = true; mem.evictAll(); }
+    void resume() { paused = false; retry(); }
+    void close() { pause(); ex.shutdownNow(); }
     void retry() { failed.clear(); }
 
     private Img load(String url, int w, int h) throws Exception {
         byte[] d = null;
         for (String one : url.split(" ")) { // puede traer varias direcciones, por orden de preferencia
             for (String u : w > 600 ? big(one) : new String[]{one}) {
-                try { d = bytes(u); if (d != null && u.startsWith(ART) && Arrays.equals(d, bytes(u.replaceAll("/keyart/[A-Z0-9]+-", "/keyart/" + NO_ART + "-")))) d = null; if (d != null) break; }
-                catch (FileNotFoundException e) { d = null; /* siguiente tamano */ }
+                try { d = bytes(u); if (d != null && u.startsWith(ART) && filler(u, d)) d = null; if (d != null) break; }
+                catch (IOException e) { d = null; /* siguiente tamano o direccion */ }
             }
             if (d != null) break;
         }
@@ -111,9 +114,15 @@ final class Images {
     private static final String ART = "https://imgsrv.crunchyroll.com/cdn-cgi/image/", NO_ART = "GRVD1337R";
     static String art(String id) { return ART + "fit=cover,format=jpeg,quality=85,width=600/keyart/" + id + "-backdrop_wide"; }
 
+    private final Map<String, byte[]> fill = new ConcurrentHashMap<>(); // uno por tamano
+    private boolean filler(String u, byte[] d) throws Exception {
+        try { String k = u.replaceAll("/keyart/[A-Z0-9]+-", "/keyart/" + NO_ART + "-"); byte[] x = fill.get(k); if (x == null) fill.put(k, x = bytes(k)); return Arrays.equals(d, x); }
+        catch (IOException e) { return false; } // sin poder comparar, vale la que hay
+    }
+
     /** Versiones grandes para el fondo, con la original como reserva. */
     private static String[] big(String u) {
-        if (u.contains("i.ytimg.com/")) return new String[]{u.replaceAll("/[a-z0-9]*default\\.jpg.*", "/maxresdefault.jpg"), u};
+        if (u.contains("i.ytimg.com/")) { String hi = u.replaceAll("/[a-z0-9]*default\\.jpg.*", "/maxresdefault.jpg"); return hi.equals(u) ? new String[]{u} : new String[]{hi, u}; }
         if (u.startsWith(ART)) return new String[]{u.replace("width=600/", "width=1600/"), u};
         if (u.contains("/thumbnail/600x338/")) return new String[]{u.replace("/600x338/", "/1200x675/"), u};
         return new String[]{u};
@@ -122,12 +131,12 @@ final class Images {
     private byte[] bytes(String u) throws Exception {
         Uri uri = Uri.parse(u); String sch = String.valueOf(uri.getScheme());
         if (sch.equals("content") || sch.equals("android.resource"))
-            try (InputStream in = c.getContentResolver().openInputStream(uri)) { return read(in); }
+            try (InputStream in = c.getContentResolver().openInputStream(uri)) { return in == null ? null : read(in); }
         if (sch.equals("http")) u = "https" + u.substring(4); else if (!sch.equals("https")) return null;
         StringBuilder n = new StringBuilder();
         for (byte x : MessageDigest.getInstance("SHA-1").digest(u.getBytes("UTF-8"))) n.append(String.format("%02x", x));
         File f = new File(dir, n.toString());
-        if (f.length() > 0) { f.setLastModified(System.currentTimeMillis()); try (InputStream in = new FileInputStream(f)) { return read(in); } }
+        if (f.length() > 0) { f.setLastModified(System.currentTimeMillis()); try { return java.nio.file.Files.readAllBytes(f.toPath()); } catch (IOException e) { /* borrada entre medias: se descarga */ } }
         HttpURLConnection h = (HttpURLConnection) new URL(u).openConnection();
         h.setConnectTimeout(8000); h.setReadTimeout(10000);
         try {
@@ -135,8 +144,8 @@ final class Images {
             byte[] d; try (InputStream in = h.getInputStream()) { d = read(in); }
             try { // "Borrar cache" en los ajustes se lleva tambien la carpeta; y sin poder guardar, la imagen se ve igual
                 dir.mkdirs(); File t = File.createTempFile("img", ".tmp", dir);
-                try (OutputStream o = new FileOutputStream(t)) { o.write(d); }
-                if (!t.renameTo(f)) t.delete();
+                try (OutputStream o = new FileOutputStream(t)) { o.write(d); } catch (IOException e) { t.delete(); throw e; }
+                if (!t.renameTo(f)) t.delete(); else if (saved.incrementAndGet() % 100 == 0) prune();
             } catch (IOException e) { android.util.Log.w(Model.TAG, "cache de imagenes", e); }
             return d;
         } finally { h.disconnect(); }
@@ -146,9 +155,12 @@ final class Images {
         while ((n = in.read(b)) > 0) { o.write(b, 0, n); if (o.size() > MAX) throw new IOException("grande"); }
         return o.toByteArray();
     }
-    private void prune() {
+    private final java.util.concurrent.atomic.AtomicInteger saved = new java.util.concurrent.atomic.AtomicInteger();
+    private synchronized void prune() {
         File[] l = dir.listFiles(); if (l == null) return;
-        Arrays.sort(l, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        long t = 0; for (File f : l) { t += f.length(); if (t > DISK || f.getName().endsWith(".tmp")) f.delete(); }
+        // las fechas se leen una vez: el otro hilo las cambia, y ordenar con valores que se mueven lanza una excepcion
+        Map<File, Long> at = new HashMap<>(); for (File f : l) at.put(f, f.lastModified());
+        Arrays.sort(l, (a, b) -> Long.compare(at.get(b), at.get(a)));
+        long t = 0; for (File f : l) { t += f.length(); if (t > DISK || f.getName().endsWith(".tmp") && System.currentTimeMillis() - f.lastModified() > 600000) f.delete(); }
     }
 }

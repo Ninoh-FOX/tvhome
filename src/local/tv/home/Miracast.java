@@ -13,13 +13,13 @@ final class Miracast {
     interface Events { void playing(); void ended(String why); }
     private static final int RTP = 19000;
     private final String host; private final int port; private final Surface surface; private final Events ev;
-    private volatile boolean stop, shown; private Socket sock; private DatagramSocket udp; private OutputStream out;
-    private int cseq = 0; private final Map<Integer, String> sent = new HashMap<>(); private String url, session; private long idrAt;
+    private volatile boolean stop, shown; private volatile Socket sock; private volatile DatagramSocket udp; private volatile OutputStream out;
+    private int cseq = 0; private final Map<Integer, String> sent = new java.util.concurrent.ConcurrentHashMap<>(); private volatile String url, session; private volatile long idrAt;
 
     Miracast(String host, int port, Surface s, Events e) { this.host = host; this.port = port; surface = s; ev = e; }
     void start() { new Thread(this::control, "miracast").start(); }
     void stop() {
-        stop = true;
+        stop = true; DatagramSocket u = udp; if (u != null) u.close(); // el puerto queda libre ya, aunque el movil no conteste a la despedida
         new Thread(() -> { try { if (session != null) request("TEARDOWN", url, "Session: " + session + "\r\n", ""); } catch (IOException e) { }
             close(); }).start();
     }
@@ -43,11 +43,11 @@ final class Miracast {
     private synchronized void request(String verb, String uri, String head, String body) throws IOException {
         int n = ++cseq; sent.put(n, verb);
         write(verb + " " + uri + " RTSP/1.0\r\nCSeq: " + n + "\r\n" + head
-                + (body.isEmpty() ? "" : "Content-Type: text/parameters\r\nContent-Length: " + body.length() + "\r\n") + "\r\n" + body);
+                + (body.isEmpty() ? "" : "Content-Type: text/parameters\r\nContent-Length: " + body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + "\r\n") + "\r\n" + body);
     }
     private void reply(Msg m, String head, String body) throws IOException {
         write("RTSP/1.0 200 OK\r\nCSeq: " + m.head.get("cseq") + "\r\n" + head
-                + (body.isEmpty() ? "" : "Content-Type: text/parameters\r\nContent-Length: " + body.length() + "\r\n") + "\r\n" + body);
+                + (body.isEmpty() ? "" : "Content-Type: text/parameters\r\nContent-Length: " + body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + "\r\n") + "\r\n" + body);
     }
     /** Lo que admite esta tele. 720p30/60, 1080p30 y 480p60. */
     private static String cap(String k) {
@@ -64,13 +64,15 @@ final class Miracast {
         String why = null; Thread rx = null;
         try {
             for (int i = 0; sock == null; i++) {
+                if (stop) return;
                 Socket s = new Socket();
                 try { s.connect(new InetSocketAddress(host, port), 2000); sock = s; }
                 catch (IOException e) { s.close(); if (stop || i > 14) throw new IOException("el móvil no responde"); Thread.sleep(500); }
             }
+            if (stop) { close(); return; }
             sock.setTcpNoDelay(true); sock.setSoTimeout(75000);
             InputStream in = new BufferedInputStream(sock.getInputStream()); out = sock.getOutputStream();
-            udp = new DatagramSocket(RTP); udp.setReceiveBufferSize(2 << 20); udp.setSoTimeout(500);
+            DatagramSocket u = new DatagramSocket(null); udp = u; u.bind(new InetSocketAddress(RTP)); udp.setReceiveBufferSize(2 << 20); udp.setSoTimeout(500);
             rx = new Thread(this::receive, "miracast-rtp"); rx.setPriority(Thread.MAX_PRIORITY); rx.start();
             while (!stop) {
                 Msg m = read(in); if (!m.first.startsWith("RTSP/1.0 200")) Log.i(Model.TAG, "wfd < " + m.first + " | " + m.body.trim().replace("\r\n", " / "));
@@ -130,18 +132,18 @@ final class Miracast {
                 if (off >= n) continue;
                 if (next < 0) next = seq;
                 int d = (short) (seq - next);
-                if (d < 0) continue; // repetido o tarde
-                if (d >= 128) { Arrays.fill(wait, null); held = 0; next = seq; d = 0; lost(); }
+                if (d < 0 && d > -1000) continue; // repetido o tarde; mas atras es que el movil ha vuelto a numerar
+                if (d < 0 || d >= 128) { Arrays.fill(wait, null); held = 0; next = seq; d = 0; lost(); }
                 if (d == 0) { ts(b, off, n); next = next + 1 & 65535; drain(); }
                 else { if (wait[seq & 127] == null) held++; wait[seq & 127] = Arrays.copyOfRange(b, off, n);
                     if (held > 24) { while (wait[next & 127] == null) next = next + 1 & 65535; lost(); drain(); } }
             }
-        } catch (IOException e) { if (!stop) Log.w(Model.TAG, "rtp", e); }
+        } catch (IOException | RuntimeException e) { if (!stop) { Log.w(Model.TAG, "rtp", e); close(); } } // sin recepcion no hay espejo: control() termina y avisa
         finally { release(); }
     }
     private void drain() { for (byte[] w; (w = wait[next & 127]) != null; next = next + 1 & 65535) { wait[next & 127] = null; held--; ts(w, 0, w.length); } }
     private int lost, busy;
-    private void lost() { lost++; video.n = 0; video.on = false; refresh(); }
+    private void lost() { lost++; video.n = audio.n = 0; video.on = audio.on = false; refresh(); }
 
     static final class Pes { byte[] b = new byte[1 << 18]; int n, pid = -1, want; boolean on; }
     private final Pes video = new Pes(), audio = new Pes(); private int pmt = -1, audioType;
@@ -150,7 +152,8 @@ final class Miracast {
             if (b[i] != 0x47) return;
             boolean first = (b[i + 1] & 0x40) != 0; int pid = (b[i + 1] & 0x1F) << 8 | b[i + 2] & 255, af = b[i + 3] >> 4 & 3, o = i + 4, e = i + 188;
             if ((af & 1) == 0) continue; if ((af & 2) != 0) o += 1 + (b[o] & 255); if (o >= e) continue;
-            if (pid == 0 && first) { int t = o + 1 + (b[o] & 255) + 8; for (; t + 4 <= e; t += 4) if (((b[t] & 255) << 8 | b[t + 1] & 255) != 0) { pmt = (b[t + 2] & 0x1F) << 8 | b[t + 3] & 255; break; } }
+            if (pid == 0 && first) { int a = o + 1 + (b[o] & 255); if (a + 8 > e || b[a] != 0) continue;
+                int z = Math.min(e, a + 3 + ((b[a + 1] & 15) << 8 | b[a + 2] & 255) - 4); for (int t = a + 8; t + 4 <= z; t += 4) if (((b[t] & 255) << 8 | b[t + 1] & 255) != 0) { pmt = (b[t + 2] & 0x1F) << 8 | b[t + 3] & 255; break; } }
             else if (pid == pmt && first) table(b, o + 1 + (b[o] & 255), e);
             else if (pid == video.pid) pes(video, b, o, e, first);
             else if (pid == audio.pid) pes(audio, b, o, e, first);
@@ -175,25 +178,26 @@ final class Miracast {
         int n = p.n; p.n = 0; boolean on = p.on; p.on = false;
         if (!on || n < 10 || p.b[0] != 0 || p.b[1] != 0 || p.b[2] != 1) return;
         int o = 9 + (p.b[8] & 255); if (p.want > 0) n = Math.min(n, p.want); if (o >= n) return;
-        try { if (p == video) later(p.b, o, n - o); else sound(p.b, o, n - o); } catch (IllegalStateException | IOException e) { Log.w(Model.TAG, "sonido", e); }
+        try { if (p == video) later(p.b, o, n - o); else sound(p.b, o, n - o); } catch (RuntimeException | IOException e) { Log.w(Model.TAG, "sonido", e); if (p == audio) dropAudio(); }
     }
 
     // ---- espera comun
     // La tele reparte una sola radio entre el router y el movil, y los datos llegan a tirones. El sonido guarda un colchon
     // de "cushion" ms, que crece si aun asi se corta, y la imagen se retrasa lo mismo para que vayan a la par.
     private volatile int cushion = 240; private static final int MAX_CUSHION = 400;
-    private static final class Frame { byte[] b; long due; }
+    private static final class Frame { byte[] b = new byte[1 << 16]; int n; long due; }
+    private final java.util.concurrent.ArrayBlockingQueue<Frame> free = new java.util.concurrent.ArrayBlockingQueue<>(32); // para no crear una matriz por fotograma
     private final java.util.concurrent.LinkedBlockingDeque<Frame> queue = new java.util.concurrent.LinkedBlockingDeque<>();
     private long base = Long.MIN_VALUE; private Thread show;
     /** Hora de llegada sin tirones: la menor diferencia vista entre el reloj de la tele y la marca de tiempo del movil. */
     private long smooth(byte[] b, long now) {
-        if ((b[7] & 0x80) == 0) return now;
+        if ((b[7] & 0x80) == 0 || (b[8] & 255) < 5) return now;
         long pts = ((b[9] & 14L) << 29 | (b[10] & 255L) << 22 | (b[11] & 254L) << 14 | (b[12] & 255L) << 7 | (b[13] & 254L) >> 1) * 100 / 9, d = now - pts;
         if (base == Long.MIN_VALUE || Math.abs(d - base) > 1000000) base = d; else base = Math.min(base + 20, d);
         return pts + base;
     }
     private void later(byte[] b, int o, int n) {
-        Frame f = new Frame(); f.due = smooth(b, System.nanoTime() / 1000) + cushion * 1000L; f.b = Arrays.copyOfRange(b, o, o + n);
+        Frame f = free.poll(); if (f == null) f = new Frame(); f.due = smooth(b, System.nanoTime() / 1000) + cushion * 1000L; if (f.b.length < n) f.b = new byte[n + n / 4]; System.arraycopy(b, o, f.b, 0, n); f.n = n;
         if (queue.size() > 120) { queue.clear(); refresh(); }
         queue.add(f);
         if (show == null) { show = new Thread(this::show, "miracast-imagen"); show.setPriority(Thread.MAX_PRIORITY); show.start(); }
@@ -204,11 +208,12 @@ final class Miracast {
                 Frame f = queue.poll(5, java.util.concurrent.TimeUnit.MILLISECONDS);
                 try {
                     if (f != null) {
-                        for (long w; !stop && (w = f.due - System.nanoTime() / 1000) > 0; ) { Thread.sleep(Math.min(5, w / 1000 + 1)); if (ready) paint(); }
-                        if (!stop) frame(f.b, 0, f.b.length);
+                        for (long w; !stop && (w = f.due - System.nanoTime() / 1000) > 0; ) if (ready) paint(Math.min(10000, w)); else Thread.sleep(Math.min(5, w / 1000 + 1)); // la espera acaba en cuanto hay imagen
+                        if (!stop) frame(f.b, 0, f.n);
+                        free.offer(f);
                     }
-                    if (ready) paint();
-                } catch (IllegalStateException | IOException e) { if (!stop) Log.w(Model.TAG, "imagen", e); dropVideo(); }
+                    if (ready) paint(0);
+                } catch (RuntimeException | IOException e) { if (!stop) Log.w(Model.TAG, "imagen", e); dropVideo(); } // al salir, la superficie puede desaparecer antes
             }
         } catch (InterruptedException e) { }
         finally { dropVideo(); }
@@ -228,12 +233,12 @@ final class Miracast {
             if (android.os.Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
             vc = MediaCodec.createDecoderByType("video/avc"); vc.configure(f, surface, null, 0); vc.start(); ready = true;
         }
-        int i = vc.dequeueInputBuffer(20000);
+        paint(0); int i = vc.dequeueInputBuffer(10000); if (i < 0) { paint(0); i = vc.dequeueInputBuffer(10000); } // con la salida llena no acepta mas
         if (i >= 0) { ByteBuffer q = vc.getInputBuffer(i); q.clear(); if (n > q.remaining()) { vc.queueInputBuffer(i, 0, 0, 0, 0); return; } q.put(b, o, n); vc.queueInputBuffer(i, 0, n, System.nanoTime() / 1000, 0); }
         else { busy++; refresh(); }
     }
-    private void paint() {
-        for (int x; (x = vc.dequeueOutputBuffer(vi, 0)) != MediaCodec.INFO_TRY_AGAIN_LATER; ) if (x >= 0) {
+    private void paint(long us) {
+        for (int x; (x = vc.dequeueOutputBuffer(vi, us)) != MediaCodec.INFO_TRY_AGAIN_LATER; us = 0) if (x >= 0) {
             vc.releaseOutputBuffer(x, true); frames++;
             if (!shown) { shown = true; Log.i(Model.TAG, "wfd imagen " + vc.getOutputFormat()); ev.playing(); }
         }
@@ -258,7 +263,7 @@ final class Miracast {
         if (have > cushion + 200) skip = true; else if (have <= cushion) skip = false;
         if (skip) return;
         int w = at.write(q, n, AudioTrack.WRITE_NON_BLOCKING); if (w > 0) { written += w / 4; have += w / 192; }
-        if (!playing && have >= cushion) { playing = true; at.play(); }
+        if (!playing && have >= cushion) { at.play(); playing = true; }
     }
     private void sound(byte[] b, int o, int n) throws IOException {
         if (at == null) {
@@ -285,10 +290,13 @@ final class Miracast {
         }
         for (int x; (x = ac.dequeueOutputBuffer(ai, 0)) != MediaCodec.INFO_TRY_AGAIN_LATER; ) if (x >= 0) { ByteBuffer q = ac.getOutputBuffer(x); play(q, ai.size); ac.releaseOutputBuffer(x, false); }
     }
+    private void dropAudio() {
+        if (ac != null) { try { ac.release(); } catch (Exception e) { } ac = null; }
+        if (at != null) { try { at.release(); } catch (Exception e) { } at = null; } playing = skip = false; written = 0;
+    }
     private void release() {
         if (show != null) try { show.join(1000); } catch (InterruptedException e) { }
         Log.i(Model.TAG, "wfd fin, cortes de sonido " + cuts + ", colchon " + cushion + " ms, imagenes " + frames + ", cortes de red " + lost + ", decodificador ocupado " + busy);
-        if (ac != null) { try { ac.release(); } catch (Exception e) { } ac = null; }
-        if (at != null) { try { at.release(); } catch (Exception e) { } at = null; }
+        dropAudio();
     }
 }

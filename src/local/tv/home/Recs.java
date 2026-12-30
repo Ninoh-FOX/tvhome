@@ -61,7 +61,7 @@ final class Recs {
         long now = System.currentTimeMillis(), age = now - sp.getLong("at", 0), tried = now - sp.getLong("tried", 0);
         return !(tried >= 0 && tried < HOUR && sp.getInt("triedFmt", 0) == FMT) && (age < 0 || age > 24 * HOUR || sp.getInt("fmt", 0) < FMT) && hist().length() > 0;
     }
-    void fetch() {
+    synchronized void fetch() {
         sp.edit().putLong("tried", System.currentTimeMillis()).putInt("triedFmt", FMT).apply();
         LinkedHashMap<String, Double> w = weights();
         try {
@@ -120,19 +120,19 @@ final class Recs {
         for (int i = 0; i < med.length; i++) {
             JSONObject pg = data.optJSONObject("a" + i); JSONArray a = pg == null ? null : pg.optJSONArray("media");
             if (a == null || a.length() == 0) continue;
-            JSONObject m = med[i] = a.getJSONObject(0); seenId.add(m.optInt("id")); String cr = crId(m); if (cr != null) seenCr.add(cr);
+            JSONObject m = med[i] = a.optJSONObject(0); if (m == null) continue; seenId.add(m.optInt("id")); String cr = crId(m); if (cr != null) seenCr.add(cr);
             JSONArray g = m.optJSONArray("genres");
             for (int j = 0; g != null && j < g.length(); j++) max = Math.max(max, genre.merge(g.getString(j), w.get(names.get(i)), Double::sum));
         }
         Set<String> all = new HashSet<>(); for (Iterator<String> i = hist().keys(); i.hasNext(); ) all.add(norm(i.next()));
         Map<String, JSONObject> best = new LinkedHashMap<>();
         for (int i = 0; i < med.length; i++) {
-            JSONArray l = med[i] == null ? null : med[i].getJSONObject("recommendations").optJSONArray("nodes");
+            JSONObject rec = med[i] == null ? null : med[i].optJSONObject("recommendations"); JSONArray l = rec == null ? null : rec.optJSONArray("nodes");
             for (int j = 0; l != null && j < l.length(); j++) {
-                JSONObject m = l.getJSONObject(j).optJSONObject("mediaRecommendation"); if (m == null || m.optBoolean("isAdult")) continue;
+                JSONObject node = l.optJSONObject(j), m = node == null ? null : node.optJSONObject("mediaRecommendation"); if (m == null || m.optBoolean("isAdult")) continue;
                 String f = m.optString("format"); if (!f.equals("TV") && !f.equals("ONA") && !f.equals("TV_SHORT")) continue;
                 String cr = crId(m); if (cr == null || seenCr.contains(cr) || seenId.contains(m.optInt("id"))) continue;
-                JSONObject t = m.getJSONObject("title"); String name = t.isNull("english") ? t.optString("romaji") : t.optString("english");
+                JSONObject t = m.optJSONObject("title"); if (t == null) continue; String name = t.isNull("english") ? t.optString("romaji") : t.optString("english");
                 if (all.contains(norm(name)) || all.contains(norm(t.optString("romaji")))) continue;
                 double like = 0; JSONArray g = m.optJSONArray("genres");
                 for (int q = 0; g != null && q < g.length(); q++) { Double x = genre.get(g.getString(q)); if (x != null) like += x / max; }
@@ -141,19 +141,21 @@ final class Recs {
                 JSONObject o = best.get(cr);
                 if (o == null) {
                     // apaisadas primero y el cartel solo como reserva; bannerImage no: es una tira de 1900x400
-                    JSONObject v = m.optJSONObject("trailer"); String img = Images.art(cr) + (v != null && "youtube".equals(v.optString("site")) ? " https://i.ytimg.com/vi/" + v.optString("id") + "/maxresdefault.jpg" : "")
-                            + " " + m.getJSONObject("coverImage").optString("extraLarge");
+                    JSONObject v = m.optJSONObject("trailer"), cov = m.optJSONObject("coverImage"); String img = Images.art(cr) + (v != null && "youtube".equals(v.optString("site")) && !v.isNull("id") ? " https://i.ytimg.com/vi/" + v.optString("id") + "/maxresdefault.jpg" : "")
+                            + (cov == null || cov.isNull("extraLarge") ? "" : " " + cov.optString("extraLarge"));
                     best.put(cr, o = new JSONObject().put("cr", cr).put("title", name).put("image", img).put("score", 0).put("from", new JSONObject())
                             .put("desc", m.isNull("description") ? "" : m.optString("description").replaceAll("<[^>]*>", "").replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replaceAll("\\s*\\n\\s*", "\n").trim())
                             .put("genres", g == null ? "" : g.join(", ").replace("\"", "")).put("year", m.optInt("seasonYear")).put("eps", m.optInt("episodes")));
                 }
-                o.put("score", o.getDouble("score") + pts); o.getJSONObject("from").put(names.get(i), pts);
+                JSONObject fr = o.getJSONObject("from"); double had = fr.optDouble(names.get(i), 0); // dos temporadas de la misma serie cuentan una vez
+                if (pts > had) { o.put("score", o.getDouble("score") - had + pts); fr.put(names.get(i), pts); }
             }
         }
         List<JSONObject> s = new ArrayList<>(best.values()); Collections.sort(s, (a, b) -> Double.compare(b.optDouble("score"), a.optDouble("score")));
         return new JSONObject().put("seeds", new JSONArray(names)).put("items", new JSONArray(s));
     }
-    private static String norm(String s) { return s.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", ""); }
+    private static final Pattern NORM = Pattern.compile("[^\\p{L}\\p{N}]");
+    private static String norm(String s) { return NORM.matcher(s.toLowerCase(Locale.ROOT)).replaceAll(""); }
 
     // ---- filas
     /** "Recomendado para ti" y hasta tres "Porque has visto...", sin repetir series entre ellas. */
@@ -163,9 +165,9 @@ final class Recs {
             JSONObject d; try (InputStream in = new FileInputStream(file)) { d = new JSONObject(new String(Images.read(in), "UTF-8")); }
             JSONArray it = d.getJSONArray("items"), seeds = d.getJSONArray("seeds"); Set<String> hidden = new HashSet<>();
             JSONObject h = hist(); for (Iterator<String> i = h.keys(); i.hasNext(); ) hidden.add(norm(i.next())); // ya empezadas
-            Row top = new Row(); top.app = app; top.title = app.label + " · " + TOP_ROW; Set<String> used = new HashSet<>();
+            Set<String> no = md.noSet(); Row top = new Row(); top.app = app; top.title = app.label + " · " + TOP_ROW; Set<String> used = new HashSet<>();
             for (int i = 0; i < it.length() && top.cards.size() < 15; i++) {
-                JSONObject o = it.getJSONObject(i); if (hidden.contains(norm(o.getString("title"))) || md.unwanted(card(o, app, ""))) continue;
+                JSONObject o = it.getJSONObject(i); if (hidden.contains(norm(o.getString("title"))) || hid(no, app, o)) continue;
                 JSONObject f = o.getJSONObject("from"); String why = null;
                 for (Iterator<String> k = f.keys(); k.hasNext(); ) { String q = k.next(); if (why == null || f.getDouble(q) > f.getDouble(why)) why = q; }
                 top.cards.add(card(o, app, why)); used.add(o.getString("cr"));
@@ -174,7 +176,7 @@ final class Recs {
             for (int s = 0; s < seeds.length() && out.size() < 4; s++) {
                 final String seed = seeds.getString(s); List<JSONObject> l = new ArrayList<>();
                 for (int i = 0; i < it.length(); i++) { JSONObject o = it.getJSONObject(i);
-                    if (o.getJSONObject("from").has(seed) && !used.contains(o.getString("cr")) && !hidden.contains(norm(o.getString("title"))) && !md.unwanted(card(o, app, ""))) l.add(o); }
+                    if (o.getJSONObject("from").has(seed) && !used.contains(o.getString("cr")) && !hidden.contains(norm(o.getString("title"))) && !hid(no, app, o)) l.add(o); }
                 if (l.size() < 4) continue;
                 Collections.sort(l, (a, b) -> Double.compare(b.optJSONObject("from").optDouble(seed), a.optJSONObject("from").optDouble(seed)));
                 Row r = new Row(); r.app = app; r.title = "Porque has visto " + seed;
@@ -184,9 +186,11 @@ final class Recs {
         } catch (Exception e) { Log.w(Model.TAG, "filas anime", e); }
         return out;
     }
+    private static String link(JSONObject o) throws JSONException { return "crunchyroll://series?id=" + o.getString("cr"); }
+    private static boolean hid(Set<String> no, App app, JSONObject o) throws JSONException { return Model.unwanted(no, app.pkg, o.getString("title"), link(o)); }
     private static Card card(JSONObject o, App app, String why) throws JSONException {
         Card k = new Card(); k.app = app; k.pkg = app.pkg; k.title = o.getString("title"); k.image = o.getString("image");
-        k.intent = "crunchyroll://series?id=" + o.getString("cr"); k.key = k.pkg + "|" + k.intent + "|r"; k.series = true; k.type = 1;
+        k.intent = link(o); k.key = k.pkg + "|" + k.intent + "|r"; k.series = true; k.type = 1;
         k.why = "Porque has visto " + why; k.desc = o.getString("desc"); k.sub = k.desc; k.words = new HashSet<>();
         List<String> m = new ArrayList<>(); if (o.optInt("year") > 0) m.add("" + o.optInt("year"));
         if (o.optInt("eps") > 0) m.add(o.optInt("eps") + " episodios"); if (!o.optString("genres").isEmpty()) m.add(o.optString("genres"));

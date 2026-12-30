@@ -7,7 +7,7 @@ rm -rf out; mkdir -p out/c
 $BT/aapt2 compile --dir res -o out/res.zip
 $BT/aapt2 link -o out/u.apk --manifest AndroidManifest.xml -I $J --java out out/res.zip
 javac -nowarn -Xlint:-options --release 11 -cp $J -d out/c src/local/tv/home/*.java out/local/tv/home/R.java
-$BT/d8 --release --min-api 28 --lib $J --output out $(find out/c -name '*.class')
+$BT/d8 --release --min-api 29 --lib $J --output out $(find out/c -name '*.class')
 (cd out && zip -q u.apk classes.dex)
 $BT/zipalign -f 4 out/u.apk out/a.apk
 # La clave de firma es de cada uno y no se publica: sign.jks y sign.pass

@@ -34,14 +34,14 @@ final class HomeView extends View {
     private final TextPaint t = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Typeface reg = Typeface.create("sans-serif", Typeface.NORMAL), med = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private final RectF r = new RectF(), r2 = new RectF(); private final Matrix m = new Matrix();
-    private final Drawable icInput, icAmb, icSet, icPow; private Bitmap avatar;
+    private final Drawable icPerson, icInput, icAmb, icSet, icPow; private Bitmap avatar;
     private final LinearGradient gLeft, gBottom;
     private final java.text.SimpleDateFormat clock = new java.text.SimpleDateFormat("HH:mm", Locale.getDefault());
 
     HomeView(HomeActivity c) {
         super(c); a = c; setFocusable(true); setFocusableInTouchMode(true); setDefaultFocusHighlightEnabled(false);
-        icInput = c.getDrawable(R.drawable.ic_input);
-        icAmb = c.getDrawable(R.drawable.ic_ambient); icSet = c.getDrawable(R.drawable.ic_settings); icPow = c.getDrawable(R.drawable.ic_power);
+        icInput = c.getDrawable(R.drawable.ic_input).mutate(); icPerson = c.getDrawable(R.drawable.ic_person);
+        icAmb = c.getDrawable(R.drawable.ic_ambient).mutate(); icSet = c.getDrawable(R.drawable.ic_settings).mutate(); icPow = c.getDrawable(R.drawable.ic_power).mutate();
         int id = getResources().getIdentifier("avatar", "drawable", c.getPackageName());
         if (id != 0) avatar = BitmapFactory.decodeResource(getResources(), id, noScale());
         gLeft = new LinearGradient(0, 0, 900, 0, 0xE6111214, 0x00111214, Shader.TileMode.CLAMP);
@@ -60,7 +60,9 @@ final class HomeView extends View {
                     if (o.focus > 0) for (int j = 0; j < x.cards.size(); j++) if (x.cards.get(j).key.equals(k)) { x.focus = j; break; }
                 }
             }
-        String was = !bar && row < rows().size() ? rows().get(row).id() : null;
+        // las filas de Aplicaciones sin titulo solo se distinguen por su puesto
+        for (int j = 1; j < Math.min(n[3].rows.size(), pages[3].rows.size()); j++) { Row x = n[3].rows.get(j), o = pages[3].rows.get(j); x.focus = Math.max(0, Math.min(o.focus, x.size() - 1)); x.off = o.off; }
+        String was = !bar && tab != 3 && row < rows().size() ? rows().get(row).id() : null;
         pages = n; zoom.clear();
         if (was != null) for (int i = 0; i < rows().size(); i++) if (rows().get(i).id().equals(was)) { row = i; break; }
         row = Math.max(0, Math.min(row, rows().size() - 1));
@@ -70,7 +72,9 @@ final class HomeView extends View {
     private List<Row> rows() { return pages[tab].rows; }
     private boolean hasHero() { return pages[tab].hero && !rows().isEmpty() && rows().get(0).kind == Row.CARDS; }
     void imageArrived() { pickBack(); invalidate(); }
-    void dropBackdrop() { back = prev = null; }
+    void dropBackdrop() { removeCallbacks(late); back = prev = null; }
+    private long hourAt = -1; private String hour;
+    void zone() { hourAt = -1; clock.setTimeZone(TimeZone.getDefault()); }
 
     void goHome() { closeMenu(); endMove(); tab = 0; row = 0; bar = title = false; barIx = 1; for (Row x : rows()) x.focus = 0; pickHero(); invalidate(); }
     void goApps() { tab = 3; row = 0; scroll = 0; pickHero(); invalidate(); }
@@ -99,7 +103,7 @@ final class HomeView extends View {
     }
     @Override public boolean onKeyUp(int k, KeyEvent e) {
         if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-            if (okDown && !longDone) { Sounds.ok(this); click(); }
+            if (okDown && !longDone && !e.isCanceled()) { Sounds.ok(this); click(); }
             okDown = false; invalidate(); return true;
         }
         return super.onKeyUp(k, e);
@@ -233,7 +237,7 @@ final class HomeView extends View {
     }
 
     @Override protected void onDraw(Canvas c) {
-        long now = SystemClock.uptimeMillis();
+        p.setAlpha(255); long now = SystemClock.uptimeMillis();
         float dt = Math.min(50, now - last); last = now;
         float k = 1 - (float) Math.exp(-dt / 75f), kz = 1 - (float) Math.exp(-dt / 60f);
         moving = false;
@@ -280,6 +284,7 @@ final class HomeView extends View {
         p.setShader(gBottom); c.drawRect(0, 0, 1280, 720, p);
         p.setShader(null); p.setAlpha(255);
     }
+    private String heroFor; private StaticLayout heroLay; // titulo largo ya compuesto
     private void drawHero(Canvas c, float al) {
         if (hero == null) return;
         c.save(); c.translate(0, -scroll);
@@ -295,9 +300,9 @@ final class HomeView extends View {
         float w = t.measureText(hero.title);
         if (w <= 760) text(c, hero.title, LEFT, 297, 58, A | 0xF1F5FF, reg, 760);
         else {
-            t.setTextSize(38); t.setColor(A | 0xF1F5FF);
-            StaticLayout l = StaticLayout.Builder.obtain(hero.title, 0, hero.title.length(), t, 720).setMaxLines(2)
-                    .setEllipsize(TextUtils.TruncateAt.END).build();
+            if (!hero.title.equals(heroFor)) { heroFor = hero.title; TextPaint q = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG); q.setTypeface(reg); q.setTextSize(38);
+                heroLay = StaticLayout.Builder.obtain(heroFor, 0, heroFor.length(), q, 720).setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).build(); }
+            StaticLayout l = heroLay; l.getPaint().setColor(A | 0xF1F5FF);
             c.save(); c.translate(LEFT, 312 - l.getHeight()); l.draw(c); c.restore();
         }
         String hs = hero.why == null ? hero.sub : hero.sub == null || hero.sub.isEmpty() ? hero.why : hero.why + "  ·  " + hero.sub;
@@ -308,7 +313,7 @@ final class HomeView extends View {
     private void drawRow(Canvas c, Row x, float y, boolean on, float f, boolean small, float k, float kz) {
         if (x.title.length() > 0) {
             float tx = LEFT;
-            if (x.app != null) { p.setShader(null); r.set(LEFT, y - 14, LEFT + 28, y + 14); c.drawBitmap(x.app.icon, null, r, p); tx += 40; }
+            if (x.app != null) { p.setShader(null); p.setAlpha(255); r.set(LEFT, y - 14, LEFT + 28, y + 14); c.drawBitmap(x.app.icon, null, r, p); tx += 40; }
             text(c, x.title, tx, y + 8, 24, mix(DIM, TXT, f), reg, 1000);
         }
         boolean apps = x.kind == Row.APPS;
@@ -389,8 +394,8 @@ final class HomeView extends View {
         c.save(); c.translate(0, dy);
         p.setShader(null);
         // perfil
-        if (avatar != null) { r.set(77, 46, 129, 98); c.drawBitmap(avatar, null, r, p); }
-        else { p.setColor(0xFF5F6368); c.drawCircle(103, 72, 26, p); p.setColor(-1); Drawable d = getContext().getDrawable(R.drawable.ic_person); d.setBounds(87, 56, 119, 88); d.draw(c); }
+        p.setAlpha(255); if (avatar != null) { r.set(77, 46, 129, 98); c.drawBitmap(avatar, null, r, p); }
+        else { p.setColor(0xFF5F6368); c.drawCircle(103, 72, 26, p); p.setColor(-1); icPerson.setBounds(87, 56, 119, 88); icPerson.draw(c); }
         barX[0] = 77; barW[0] = 52;
         if (bar && barIx == 0) { p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3); p.setColor(TXT); c.drawCircle(103, 72, 29, p); p.setStyle(Paint.Style.FILL); }
         // medidas
@@ -416,7 +421,7 @@ final class HomeView extends View {
             }
         }
         // reloj
-        String h = clock.format(new Date());
+        long min = System.currentTimeMillis() / 60000; if (min != hourAt) { hourAt = min; hour = clock.format(new Date()); } String h = hour;
         t.setTypeface(med); t.setTextSize(22); float gw = t.measureText("Google TV"), hw = t.measureText(h);
         text(c, "Google TV", 1202 - gw, 80, 22, 0xFFBDC1C6, med, 200);
         p.setColor(0xFFBDC1C6); c.drawRect(1202 - gw - 15, 64, 1202 - gw - 13, 81, p);
@@ -435,7 +440,7 @@ final class HomeView extends View {
         r.set(LEFT, 64, LEFT + 36, 100); c.drawBitmap(q.app.icon, null, r, p);
         text(c, q.app.label, LEFT + 50, 90, 21, TXT, med, 600);
         float y = 124;
-        StaticLayout l = lay(q.title, 46, 0xFFF1F5FF, 1000, 2); c.save(); c.translate(LEFT, y); l.draw(c); c.restore(); y += l.getHeight() + 34;
+        StaticLayout l = lay(0, q.title, 46, 0xFFF1F5FF, 1000, 2); c.save(); c.translate(LEFT, y); l.draw(c); c.restore(); y += l.getHeight() + 34;
         if (q.episode != null && !q.episode.isEmpty()) { text(c, q.episode, LEFT, y, 23, TXT, med, 1000); y += 36; }
         if (q.why != null) { text(c, q.why, LEFT, y, 20, 0xFF8AB4F8, med, 1000); y += 34; }
         if (!q.meta.isEmpty()) { text(c, q.meta, LEFT, y, 19, 0xFFBDC1C6, reg, 1000); y += 34; }
@@ -445,7 +450,7 @@ final class HomeView extends View {
             text(c, Math.round(q.progress * 100) + " % visto", LEFT + 440, y - 3, 17, 0xFFBDC1C6, reg, 200); y += 24;
         }
         boolean none = q.desc == null || q.desc.trim().isEmpty(); y -= 6;
-        l = lay(none ? "La aplicación no facilita descripción de este contenido." : q.desc.trim(), 22, none ? DIM : 0xFFDADCE0, 860, 200);
+        l = lay(1, none ? "La aplicación no facilita descripción de este contenido." : q.desc.trim(), 22, none ? DIM : 0xFFDADCE0, 860, 200);
         float room = 600 - y; dMax = Math.max(0, l.getHeight() - room); dScroll = ease(dScroll, Math.min(dTo, dMax), k);
         c.save(); c.clipRect(0, y, 1280, y + room); c.translate(LEFT, y - dScroll); l.draw(c); c.restore();
         if (dMax > 0) { // barra: hay mas texto arriba o abajo
@@ -459,9 +464,11 @@ final class HomeView extends View {
             center(c, menu.get(n), x + w / 2, 657, 19, f ? 0xFF202124 : TXT, med, w); x += w + 16;
         }
     }
-    private StaticLayout lay(String s, float size, int col, int w, int max) {
+    private final StaticLayout[] lays = new StaticLayout[2]; private final String[] laid = new String[2]; // titulo y texto de la ficha, para no componerlos en cada fotograma
+    private StaticLayout lay(int slot, String s, float size, int col, int w, int max) {
+        if (s.equals(laid[slot])) return lays[slot]; laid[slot] = s;
         TextPaint q = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG); q.setTypeface(reg); q.setTextSize(size); q.setColor(col);
-        return StaticLayout.Builder.obtain(s, 0, s.length(), q, w).setMaxLines(max).setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(4, 1).build();
+        return lays[slot] = StaticLayout.Builder.obtain(s, 0, s.length(), q, w).setMaxLines(max).setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(4, 1).build();
     }
 
     private void drawMenu(Canvas c) {
@@ -484,7 +491,7 @@ final class HomeView extends View {
     private void center(Canvas c, String s, float x, float y, float size, int col, Typeface f, float max) {
         t.setTypeface(f); t.setTextSize(size); t.setColor(col);
         if (t.measureText(s) > max) s = TextUtils.ellipsize(s, t, max, TextUtils.TruncateAt.END).toString();
-        c.drawText(s, x - t.measureText(s) / 2, y, t);
+        t.setTextAlign(Paint.Align.CENTER); c.drawText(s, x, y, t); t.setTextAlign(Paint.Align.LEFT);
     }
     private static int mix(int a, int b, float f) {
         int o = 0; for (int s = 0; s < 32; s += 8) { int x = a >>> s & 255, y = b >>> s & 255; o |= Math.round(x + (y - x) * f) << s; } return o;

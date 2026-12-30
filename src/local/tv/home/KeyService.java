@@ -31,10 +31,11 @@ public class KeyService extends AccessibilityService {
         if ((k != KeyEvent.KEYCODE_SETTINGS && k != KeyEvent.KEYCODE_NOTIFICATION && e.getScanCode() != 498) || googleOn()) return false;
         if (e.getRepeatCount() == 0) Log.i(Model.TAG, "boton de ajustes " + k + "/" + e.getScanCode() + " " + e.getAction());
 
-        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) { longDone = false; h.postDelayed(hold, 600); }
-        if (e.getAction() == KeyEvent.ACTION_UP) { h.removeCallbacks(hold); if (!longDone) start(this, new Intent(this, PanelActivity.class)); }
+        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) { longDone = false; h.removeCallbacks(hold); h.postDelayed(hold, 600); }
+        if (e.getAction() == KeyEvent.ACTION_UP) { h.removeCallbacks(hold); if (!longDone && !e.isCanceled()) start(this, new Intent(this, PanelActivity.class)); }
         return true;
     }
+    @Override public void onDestroy() { h.removeCallbacks(hold); super.onDestroy(); }
     private void button(int k) {
         if (k == KeyEvent.KEYCODE_ALL_APPS) { // como el boton de inicio, para no abrir una segunda copia
             HomeActivity.appsAt = SystemClock.elapsedRealtime(); performGlobalAction(GLOBAL_ACTION_HOME);

@@ -64,13 +64,15 @@ public final class P2pHelper {
             });
         });
     }
+    private static String who, addr; private static int same;
     private static void poll() {
         m.requestGroupInfo(ch, g -> {
-            String now = "";
+            String now = ""; if (g == null || g.getClientList().isEmpty()) { who = addr = null; same = 0; }
             if (g != null) {
                 now = "READY " + g.getFrequency();
                 for (WifiP2pDevice d : g.getClientList()) {
-                    String ip = ip(g.getInterface()); WifiP2pWfdInfo w = d.getWfdInfo();
+                    String ip = same > 5 && d.deviceAddress.equals(who) ? addr : ip(g.getInterface()); // ya estable: no se vuelve a preguntar
+                    if (ip != null && ip.equals(addr) && d.deviceAddress.equals(who)) same++; else same = 0; addr = ip; who = d.deviceAddress; WifiP2pWfdInfo w = d.getWfdInfo();
                     if (ip != null) now = "CLIENT " + ip + " " + (w != null && w.getControlPort() > 0 ? w.getControlPort() : 7236) + " " + d.deviceName;
                     else now = "JOIN " + d.deviceName;
                 }
@@ -80,11 +82,12 @@ public final class P2pHelper {
         });
     }
     private static String ip(String dev) {
+        if (dev == null) return null; java.lang.Process p = null;
         try {
-            java.lang.Process p = new ProcessBuilder("ip", "-4", "neigh", "show", "dev", dev).start(); String r = null;
+            p = new ProcessBuilder("ip", "-4", "neigh", "show", "dev", dev).start(); String r = null;
             try (BufferedReader b = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                 for (String s; (s = b.readLine()) != null; ) if (s.contains("lladdr") && !s.contains("FAILED")) r = s.split(" ")[0]; }
             return r;
-        } catch (IOException e) { return null; }
+        } catch (IOException e) { return null; } finally { if (p != null) p.destroy(); }
     }
 }

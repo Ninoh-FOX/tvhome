@@ -40,12 +40,12 @@ public class UpdateJob extends JobService {
                 getSharedPreferences("home", 0).edit().putLong("updates", System.currentTimeMillis()).apply();
             } catch (InterruptedException e) { return; }
             catch (Exception e) { Log.w(Model.TAG, "actualizaciones", e); again = true; }
-            jobFinished(p, again);
+            if (th == Thread.currentThread()) jobFinished(p, again); // si no, Android ya lo dio por parado
         }, "actualizar");
         th.start();
         return true;
     }
-    @Override public boolean onStopJob(JobParameters p) { if (th != null) th.interrupt(); return true; }
+    @Override public boolean onStopJob(JobParameters p) { Thread t = th; th = null; if (t != null) t.interrupt(); return true; }
 
     private static boolean open() {
         try (Socket s = new Socket()) { s.connect(new InetSocketAddress("127.0.0.1", PORT), 1000); return true; }
@@ -53,21 +53,24 @@ public class UpdateJob extends JobService {
     }
     /** Abre la depuracion solo lo que dura la orden y la deja como estaba. */
     static synchronized String shell(Context c, String cmd, boolean pair) throws Exception { return run(c, cmd, pair, new Socket(), null, null); }
-    private static final Object STREAM = new Object();
+    static final Object STREAM = new Object();
     /** Orden larga: entrega lineas hasta que se cierre el socket; pase lo que pase, despues ejecuta "after". De una en una. */
     static void stream(Context c, String cmd, Socket s, java.util.function.Consumer<String> lines, String after) throws Exception { synchronized (STREAM) { if (!s.isClosed()) run(c, cmd, false, s, lines, after); } }
+    // La orden corta y la larga pueden coincidir: la depuracion se cierra al acabar la ultima, no la que la abrio
+    private static final Object GATE = new Object(); private static int users; private static boolean opened;
     private static String run(Context c, String cmd, boolean pair, Socket sock, java.util.function.Consumer<String> lines, String after) throws Exception {
         ContentResolver cr = c.getContentResolver();
-        int before = Settings.Global.getInt(cr, ADB, 0); boolean changed = false;
+        synchronized (GATE) { users++; }
         try {
             if (!open()) {
-                if (before == 0) { changed = true; Settings.Global.putInt(cr, ADB, 1); }
+                synchronized (GATE) { if (Settings.Global.getInt(cr, ADB, 0) == 0) { Settings.Global.putInt(cr, ADB, 1); opened = true; } }
                 long t = SystemClock.elapsedRealtime() + 30000;
                 while (!open()) { if (SystemClock.elapsedRealtime() > t) throw new java.io.IOException("adb no abre"); Thread.sleep(500); }
             }
             AdbKey key = AdbKey.load(new File(c.getFilesDir(), "adbkey"));
             try { return AdbClient.shell(PORT, key, cmd, pair, sock, lines); }
             finally { if (after != null) { String r = AdbClient.shell(PORT, key, after, false); Log.i(Model.TAG, "despues: " + r); if (r.contains("@OFF")) c.getSharedPreferences("home", 0).edit().remove("cast").apply(); } }
-        } finally { if (changed) Settings.Global.putInt(cr, ADB, before); }
+        } finally { synchronized (GATE) { if (--users == 0 && opened) { opened = false; Settings.Global.putInt(cr, ADB, 0);
+                for (int i = 0; i < 20 && open(); i++) SystemClock.sleep(100); /* que la siguiente orden no lo pille cerrandose */ } } }
     }
 }

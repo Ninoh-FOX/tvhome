@@ -9,6 +9,7 @@ Pensada para teles modestas (probada en una con Android 14, MediaTek mt5867 y 1,
 - **Recomendaciones** según lo que has visto. Las de anime salen de AniList; las de películas se calculan en la tele.
 - **Modo espejo**: receptor Miracast propio para ver un móvil Android en la tele (Smart View, Transmitir, Pantalla inalámbrica) sin instalar nada en él. Solo funciona mientras está abierto.
 - **Panel de ajustes** rápido, entradas HDMI, salvapantallas y apagado o reinicio completos.
+- **Salvapantallas solo en Inicio**, a los 30 minutos sin tocar el mando (`IDLE` en `HomeActivity`). Para que Android no lo lance dentro de las apps: `adb shell settings put system screen_off_timeout 2147483647`.
 - **Botones del mando** (ajustes, TV en vivo, aplicaciones, perfil) atendidos por un servicio de accesibilidad que no lee la pantalla.
 
 Una sola app en Java, sin bibliotecas externas: unos 170 KB.

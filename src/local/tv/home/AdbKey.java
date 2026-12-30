@@ -13,16 +13,18 @@ final class AdbKey {
     final RSAPrivateCrtKey priv;
     AdbKey(RSAPrivateCrtKey k) { priv = k; }
 
-    static AdbKey load(File f) throws Exception {
+    static synchronized AdbKey load(File f) throws Exception {
         if (f.exists()) {
             byte[] b = new byte[(int) f.length()];
             try (DataInputStream in = new DataInputStream(new FileInputStream(f))) { in.readFully(b); }
-            return fromPkcs8(b);
+            try { return fromPkcs8(b); } catch (GeneralSecurityException e) { android.util.Log.w(Model.TAG, "clave adb rota, se crea otra", e); }
         }
         KeyPairGenerator g = KeyPairGenerator.getInstance("RSA");
         g.initialize(2048);
         RSAPrivateCrtKey k = (RSAPrivateCrtKey) g.generateKeyPair().getPrivate();
-        try (FileOutputStream o = new FileOutputStream(f)) { o.write(k.getEncoded()); }
+        File t = new File(f.getPath() + ".tmp"); // un corte a medias no debe dejar una clave rota
+        try (FileOutputStream o = new FileOutputStream(t)) { o.write(k.getEncoded()); o.getFD().sync(); }
+        if (!t.renameTo(f)) throw new IOException("no se guarda la clave");
         return new AdbKey(k);
     }
 

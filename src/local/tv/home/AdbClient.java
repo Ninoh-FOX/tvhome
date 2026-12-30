@@ -20,6 +20,9 @@ final class AdbClient {
         o.flush();
     }
 
+    /** Se junta byte a byte y se convierte al final: una letra con acento puede llegar partida en dos mensajes. */
+    private static String utf(String raw) throws IOException { return new String(raw.getBytes("ISO-8859-1"), "UTF-8").trim(); }
+
     static Msg recv(DataInputStream in) throws IOException {
         byte[] h = new byte[24];
         in.readFully(h);
@@ -58,9 +61,9 @@ final class AdbClient {
             StringBuilder out = new StringBuilder(); if (lines != null) s.setSoTimeout(0);
             while (true) {
                 Msg m = recv(in);
-                if (m.cmd == WRTE) { out.append(new String(m.data, "UTF-8")); send(o, OKAY, 1, m.a0, new byte[0]);
-                    if (lines != null) for (int i; (i = out.indexOf("\n")) >= 0; out.delete(0, i + 1)) { String l = out.substring(0, i).trim(); if (l.startsWith("@")) lines.accept(l); else if (!l.isEmpty()) android.util.Log.i(Model.TAG, "adb " + l); } }
-                else if (m.cmd == CLSE) { send(o, CLSE, 1, m.a0, new byte[0]); return out.toString().trim(); }
+                if (m.cmd == WRTE) { out.append(new String(m.data, "ISO-8859-1")); send(o, OKAY, 1, m.a0, new byte[0]);
+                    if (lines != null) for (int i; (i = out.indexOf("\n")) >= 0; out.delete(0, i + 1)) { String l = utf(out.substring(0, i)); if (l.startsWith("@")) lines.accept(l); else if (!l.isEmpty()) android.util.Log.i(Model.TAG, "adb " + l); } }
+                else if (m.cmd == CLSE) { send(o, CLSE, 1, m.a0, new byte[0]); return utf(out.toString()); }
             }
         }
     }

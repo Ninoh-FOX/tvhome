@@ -17,8 +17,8 @@ public class HomeActivity extends Activity {
     Model model; Images images; HomeView view;
     private final Handler h = new Handler(Looper.getMainLooper());
     private HandlerThread bg; private Handler work;
-    private volatile boolean started;
-    private final Runnable reload = this::load;
+    private volatile boolean started, asking;
+    private final Runnable reload = () -> { if (started) load(); };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -30,7 +30,7 @@ public class HomeActivity extends Activity {
         }
         only = this;
         model = new Model(this);
-        images = new Images(this, () -> view.imageArrived());
+        images = new Images(getApplicationContext(), () -> view.imageArrived());
         state = Net.of(this);
         view = new HomeView(this);
         setContentView(view);
@@ -58,12 +58,12 @@ public class HomeActivity extends Activity {
     }
     /** Solo al instalar: am start ... --ez pair true pide en pantalla autorizar la clave adb propia. */
     private void pair(Intent i) {
-        if (i == null || !i.getBooleanExtra("pair", false)) return;
+        if (i == null || !i.getBooleanExtra("pair", false)) return; i.removeExtra("pair");
         new Thread(() -> { try { Log.i(Model.TAG, "pair: " + UpdateJob.shell(this, "id", true)); } catch (Exception e) { Log.w(Model.TAG, "pair", e); } }).start();
     }
     private final BroadcastReceiver rx = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) {
         String a = String.valueOf(i.getAction());
-        if (a.startsWith("android.intent.action.TIME")) { if (started) view.invalidate(); } else soon(500);
+        if (a.startsWith("android.intent.action.TIME")) { view.zone(); if (started) view.invalidate(); } else soon(500);
     } };
     private final ContentObserver obs = new ContentObserver(h) { @Override public void onChange(boolean s) { if (started) soon(4000); } };
     private final TvInputManager.TvInputCallback tvcb = new TvInputManager.TvInputCallback() {
@@ -84,18 +84,20 @@ public class HomeActivity extends Activity {
     }
     private final Runnable lost = () -> { told = true; say("Se ha perdido la conexión Wi-Fi"); };
 
-    void soon(long ms) { h.removeCallbacks(reload); h.postDelayed(reload, ms); }
+    /** Fuera de Inicio no hace falta: al volver siempre se recarga. */
+    void soon(long ms) { if (!started) return; h.removeCallbacks(reload); h.postDelayed(reload, ms); }
     private void load() {
         work.post(() -> {
             try { final Model.Page[] p = model.load(); h.post(() -> { if (!isDestroyed()) view.setPages(p); });
                 if (started) model.netflix.fetch(() -> soon(0));
-                if (started && model.recs.due()) { model.recs.fetch(); final Model.Page[] n = model.load(); h.post(() -> { if (!isDestroyed()) view.setPages(n); }); } }
+                if (started && !asking && model.recs.due()) { asking = true; // en su hilo: puede tardar medio minuto y las recargas no deben esperarle
+                    new Thread(() -> { try { model.recs.fetch(); } catch (Throwable t) { Log.e(Model.TAG, "anime", t); } finally { asking = false; } soon(0); }, "anime").start(); } }
             catch (Throwable t) { Log.e(Model.TAG, "load", t); }
         });
     }
-    @Override protected void onStart() { super.onStart(); if (dup) return; MirrorActivity.cleanup(this); started = true; images.retry(); soon(300); }
+    @Override protected void onStart() { super.onStart(); if (dup) return; MirrorActivity.cleanup(this); started = true; images.resume(); soon(300); }
     @Override protected void onStop() {
-        super.onStop(); if (dup) return; started = false; h.removeCallbacks(reload); images.trim(0); view.dropBackdrop();
+        super.onStop(); if (dup) return; started = false; h.removeCallbacks(reload); images.pause(); view.dropBackdrop();
     }
     @Override protected void onDestroy() {
         super.onDestroy(); if (dup) return;
@@ -103,7 +105,7 @@ public class HomeActivity extends Activity {
         unregisterReceiver(rx); getContentResolver().unregisterContentObserver(obs);
         try { ((TvInputManager) getSystemService(TV_INPUT_SERVICE)).unregisterCallback(tvcb); } catch (Exception e) { }
         try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(net); } catch (Exception e) { }
-        bg.quitSafely();
+        h.removeCallbacks(reload); h.removeCallbacks(lost); images.close(); bg.quitSafely();
     }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); view.goHome(); apps(); pair(i); }
     /** Boton de aplicaciones del mando. */
@@ -111,6 +113,15 @@ public class HomeActivity extends Activity {
     static volatile long appsAt;
     private void apps() { if (appsAt != 0 && SystemClock.elapsedRealtime() - appsAt < 5000) view.goApps(); appsAt = 0; }
     @Override public void onBackPressed() { view.back(); }
+
+    // ---- salvapantallas: solo con Inicio delante y sin tocar el mando. El de Android se deja sin plazo, porque saltaria tambien en las apps
+    private static final long IDLE = 30 * 60000L;
+    private final Runnable idle = () -> new Thread(() -> { try { UpdateJob.shell(getApplicationContext(), UpdateJob.DREAM, false); }
+        catch (Exception e) { Log.w(Model.TAG, "salvapantallas", e); } }).start();
+    private void idle(boolean on) { h.removeCallbacks(idle); if (on) h.postDelayed(idle, IDLE); }
+    @Override protected void onResume() { super.onResume(); if (!dup) idle(true); }
+    @Override protected void onPause() { super.onPause(); idle(false); }
+    @Override public void onUserInteraction() { super.onUserInteraction(); if (!dup) idle(true); }
 
     // ---- lanzar cosas
     boolean go(Intent i) {
