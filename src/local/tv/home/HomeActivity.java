@@ -93,7 +93,7 @@ public class HomeActivity extends Activity {
             catch (Throwable t) { Log.e(Model.TAG, "load", t); }
         });
     }
-    @Override protected void onStart() { super.onStart(); if (dup) return; MirrorActivity.cleanup(this); started = true; soon(300); }
+    @Override protected void onStart() { super.onStart(); if (dup) return; MirrorActivity.cleanup(this); started = true; images.retry(); soon(300); }
     @Override protected void onStop() {
         super.onStop(); if (dup) return; started = false; h.removeCallbacks(reload); images.trim(0); view.dropBackdrop();
     }

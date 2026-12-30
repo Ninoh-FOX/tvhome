@@ -14,7 +14,7 @@ import java.util.concurrent.*;
 /** Descarga, cache en disco (40 MB) y en memoria (RGB_565) de las caratulas. */
 final class Images {
     static final long DISK = 40L << 20; static final int MAX = 6 << 20;
-    static final class Img { Bitmap b; int tint; long at; }
+    static final class Img { Bitmap b; BitmapShader s; int tint; long at; }
     private final LruCache<String, Img> mem = new LruCache<String, Img>(12 << 20) {
         @Override protected int sizeOf(String k, Img v) { return v.b.getAllocationByteCount(); } };
     private final Set<String> busy = new HashSet<>();
@@ -59,8 +59,12 @@ final class Images {
 
     private Img load(String url, int w, int h) throws Exception {
         byte[] d = null;
-        for (String u : w > 600 ? big(url) : new String[]{url}) {
-            try { d = bytes(u); if (d != null) break; } catch (FileNotFoundException e) { /* siguiente tamano */ }
+        for (String one : url.split(" ")) { // puede traer varias direcciones, por orden de preferencia
+            for (String u : w > 600 ? big(one) : new String[]{one}) {
+                try { d = bytes(u); if (d != null && u.startsWith(ART) && Arrays.equals(d, bytes(u.replaceAll("/keyart/[A-Z0-9]+-", "/keyart/" + NO_ART + "-")))) d = null; if (d != null) break; }
+                catch (FileNotFoundException e) { d = null; /* siguiente tamano */ }
+            }
+            if (d != null) break;
         }
         if (d == null) return null;
         BitmapFactory.Options o = new BitmapFactory.Options();
@@ -71,6 +75,8 @@ final class Images {
         o.inJustDecodeBounds = false; o.inPreferredConfig = Bitmap.Config.RGB_565;
         Bitmap s = BitmapFactory.decodeByteArray(d, 0, d.length, o);
         if (s == null) return null;
+        float shape = s.getWidth() * (float) h / (s.getHeight() * (float) w);
+        if (shape < .7f || shape > 1.43f) return img(whole(s, w, h)); // cartel vertical o banda ancha: recortado no se reconoceria
         // recorte centrado; YouTube entrega 4:3 con bandas y asi desaparecen
         float sc = Math.max(w / (float) s.getWidth(), h / (float) s.getHeight());
         int tw = w, th = h;
@@ -79,16 +85,36 @@ final class Images {
         Matrix m = new Matrix(); m.setScale(sc, sc);
         m.postTranslate((tw - s.getWidth() * sc) / 2, (th - s.getHeight() * sc) / 2);
         new Canvas(b).drawBitmap(s, m, new Paint(Paint.FILTER_BITMAP_FLAG));
-        s.recycle();
+        s.recycle(); return img(b);
+    }
+    /** La imagen entera sobre una copia difuminada de si misma; en los fondos va a la derecha, lejos del texto. */
+    private static Bitmap whole(Bitmap s, int w, int h) {
+        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG); float sw = s.getWidth(), sh = s.getHeight(), k = Math.max(16 / sw, 9 / sh);
+        Bitmap mid = Bitmap.createScaledBitmap(s, Math.max(1, Math.round(sw / 8)), Math.max(1, Math.round(sh / 8)), true), tiny = Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888);
+        new Canvas(tiny).drawBitmap(mid, null, new RectF(8 - sw * k / 2, 4.5f - sh * k / 2, 8 + sw * k / 2, 4.5f + sh * k / 2), p);
+        for (int i = 0; i < 2; i++) { // cada ida y vuelta de tamano suaviza los cuadros
+            Bitmap half = Bitmap.createScaledBitmap(tiny, 7, 4, true), up = Bitmap.createScaledBitmap(half, 32, 18, true); half.recycle(); tiny.recycle(); tiny = up; }
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565); Canvas c = new Canvas(b);
+        c.drawBitmap(tiny, null, new RectF(0, 0, w, h), p); c.drawColor(0x66000000);
+        float f = Math.min(w / sw, h / sh), x = (w - sw * f) * (w > 600 ? .92f : .5f), y = (h - sh * f) / 2;
+        c.drawBitmap(s, null, new RectF(x, y, x + sw * f, y + sh * f), p);
+        if (mid != s) mid.recycle(); tiny.recycle(); s.recycle(); return b;
+    }
+    private static Img img(Bitmap b) {
         Bitmap one = Bitmap.createScaledBitmap(b, 1, 1, true);
-        Img i = new Img(); i.b = b; i.tint = one.getPixel(0, 0) | 0xFF000000;
+        Img i = new Img(); i.b = b; i.s = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP); i.tint = one.getPixel(0, 0) | 0xFF000000;
         b.prepareToDraw();
         return i;
     }
 
+    /** Dibujo apaisado de cada serie en Crunchyroll. Las que no tienen devuelven un relleno naranja, el mismo que NO_ART. */
+    private static final String ART = "https://imgsrv.crunchyroll.com/cdn-cgi/image/", NO_ART = "GRVD1337R";
+    static String art(String id) { return ART + "fit=cover,format=jpeg,quality=85,width=600/keyart/" + id + "-backdrop_wide"; }
+
     /** Versiones grandes para el fondo, con la original como reserva. */
     private static String[] big(String u) {
         if (u.contains("i.ytimg.com/")) return new String[]{u.replaceAll("/[a-z0-9]*default\\.jpg.*", "/maxresdefault.jpg"), u};
+        if (u.startsWith(ART)) return new String[]{u.replace("width=600/", "width=1600/"), u};
         if (u.contains("/thumbnail/600x338/")) return new String[]{u.replace("/600x338/", "/1200x675/"), u};
         return new String[]{u};
     }
@@ -107,9 +133,11 @@ final class Images {
         try {
             if (h.getResponseCode() != 200) throw new FileNotFoundException("" + h.getResponseCode());
             byte[] d; try (InputStream in = h.getInputStream()) { d = read(in); }
-            File t = File.createTempFile("img", ".tmp", dir);
-            try (OutputStream o = new FileOutputStream(t)) { o.write(d); }
-            if (!t.renameTo(f)) t.delete();
+            try { // "Borrar cache" en los ajustes se lleva tambien la carpeta; y sin poder guardar, la imagen se ve igual
+                dir.mkdirs(); File t = File.createTempFile("img", ".tmp", dir);
+                try (OutputStream o = new FileOutputStream(t)) { o.write(d); }
+                if (!t.renameTo(f)) t.delete();
+            } catch (IOException e) { android.util.Log.w(Model.TAG, "cache de imagenes", e); }
             return d;
         } finally { h.disconnect(); }
     }

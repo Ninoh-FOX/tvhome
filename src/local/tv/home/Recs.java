@@ -55,13 +55,14 @@ final class Recs {
     }
 
     // ---- consulta
+    private static final int FMT = 3;
     /** Una vez al dia; si falla, se reintenta como mucho cada hora. */
-    boolean due() {
+    boolean due() { // FMT sube cuando cambia lo que se guarda, para no esperar un dia
         long now = System.currentTimeMillis(), age = now - sp.getLong("at", 0), tried = now - sp.getLong("tried", 0);
-        return !(tried >= 0 && tried < HOUR) && (age < 0 || age > 24 * HOUR) && hist().length() > 0;
+        return !(tried >= 0 && tried < HOUR && sp.getInt("triedFmt", 0) == FMT) && (age < 0 || age > 24 * HOUR || sp.getInt("fmt", 0) < FMT) && hist().length() > 0;
     }
     void fetch() {
-        sp.edit().putLong("tried", System.currentTimeMillis()).apply();
+        sp.edit().putLong("tried", System.currentTimeMillis()).putInt("triedFmt", FMT).apply();
         LinkedHashMap<String, Double> w = weights();
         try {
             StringBuilder v = new StringBuilder(), q = new StringBuilder(); JSONObject vars = new JSONObject(); int n = 0;
@@ -69,7 +70,7 @@ final class Recs {
                 v.append(n > 0 ? "," : "").append("$s").append(n).append(":String");
                 q.append(" a").append(n).append(":Page(perPage:1){media(search:$s").append(n).append(",type:ANIME,sort:SEARCH_MATCH){id genres externalLinks{site url}"
                         + " recommendations(sort:RATING_DESC,perPage:20){nodes{mediaRecommendation{id format isAdult title{romaji english}"
-                        + " description(asHtml:false) genres seasonYear episodes duration bannerImage coverImage{extraLarge} externalLinks{site url}}}}}}");
+                        + " description(asHtml:false) genres seasonYear episodes duration trailer{site id} coverImage{extraLarge} externalLinks{site url}}}}}}");
                 vars.put("s" + n++, k);
             }
             byte[] body = new JSONObject().put("query", "query(" + v + "){" + q + "}").put("variables", vars).toString().getBytes("UTF-8");
@@ -86,7 +87,7 @@ final class Recs {
             File t = new File(file.getPath() + ".tmp");
             try (OutputStream o = new FileOutputStream(t)) { o.write(out.toString().getBytes("UTF-8")); }
             if (!t.renameTo(file)) throw new IOException("no se guarda");
-            sp.edit().putLong("at", System.currentTimeMillis()).remove("for").apply();
+            sp.edit().putLong("at", System.currentTimeMillis()).putInt("fmt", FMT).remove("for").apply();
             Log.i(Model.TAG, "recomendaciones: " + out.getJSONArray("items").length() + " de " + n + " titulos");
         } catch (Exception e) { Log.w(Model.TAG, "recomendaciones", e); }
         finally { byId = bySlug = null; } // la tabla solo hace falta aqui
@@ -139,7 +140,9 @@ final class Recs {
                 double pts = w.get(names.get(i)) / (1 + j * .12) * (.6 + .8 * like);
                 JSONObject o = best.get(cr);
                 if (o == null) {
-                    String img = m.isNull("bannerImage") ? m.getJSONObject("coverImage").optString("extraLarge") : m.optString("bannerImage");
+                    // apaisadas primero y el cartel solo como reserva; bannerImage no: es una tira de 1900x400
+                    JSONObject v = m.optJSONObject("trailer"); String img = Images.art(cr) + (v != null && "youtube".equals(v.optString("site")) ? " https://i.ytimg.com/vi/" + v.optString("id") + "/maxresdefault.jpg" : "")
+                            + " " + m.getJSONObject("coverImage").optString("extraLarge");
                     best.put(cr, o = new JSONObject().put("cr", cr).put("title", name).put("image", img).put("score", 0).put("from", new JSONObject())
                             .put("desc", m.isNull("description") ? "" : m.optString("description").replaceAll("<[^>]*>", "").replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replaceAll("\\s*\\n\\s*", "\n").trim())
                             .put("genres", g == null ? "" : g.join(", ").replace("\"", "")).put("year", m.optInt("seasonYear")).put("eps", m.optInt("episodes")));

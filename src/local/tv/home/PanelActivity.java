@@ -69,11 +69,13 @@ public class PanelActivity extends Activity {
         private int ix; private long t0;
         Panel(Context c) { super(c); setFocusable(true); setFocusableInTouchMode(true); setDefaultFocusHighlightEnabled(false); }
         @Override public boolean onKeyDown(int k, KeyEvent e) {
+            int was = ix;
             if (k == KeyEvent.KEYCODE_DPAD_UP) ix = Math.max(0, ix - 1);
             else if (k == KeyEvent.KEYCODE_DPAD_DOWN) ix = Math.min(items.size() - 1, ix + 1);
             else if (k == KeyEvent.KEYCODE_DPAD_LEFT) { finish(); return true; }
-            else if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) { if (e.getRepeatCount() == 0) { Runnable q = items.get(ix).run; finish(); q.run(); } return true; }
+            else if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER) { if (e.getRepeatCount() == 0) { Sounds.ok(this); Runnable q = items.get(ix).run; finish(); q.run(); } return true; }
             else return super.onKeyDown(k, e);
+            if (ix != was) Sounds.move(this, k);
             invalidate(); return true;
         }
         private void text(Canvas c, String s, float x, float y, float size, int col, boolean m) {

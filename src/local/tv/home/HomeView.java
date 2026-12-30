@@ -34,7 +34,6 @@ final class HomeView extends View {
     private final TextPaint t = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Typeface reg = Typeface.create("sans-serif", Typeface.NORMAL), med = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private final RectF r = new RectF(), r2 = new RectF(); private final Matrix m = new Matrix();
-    private final Map<Bitmap, BitmapShader> shaders = new WeakHashMap<>();
     private final Drawable icInput, icAmb, icSet, icPow; private Bitmap avatar;
     private final LinearGradient gLeft, gBottom;
     private final java.text.SimpleDateFormat clock = new java.text.SimpleDateFormat("HH:mm", Locale.getDefault());
@@ -94,15 +93,21 @@ final class HomeView extends View {
         int dx = k == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : k == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : 0;
         int dy = k == KeyEvent.KEYCODE_DPAD_UP ? -1 : k == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : 0;
         if (dx == 0 && dy == 0) return super.onKeyDown(k, e);
-        move(dx, dy); pickHero(); invalidate();
+        String was = where(); move(dx, dy); if (!was.equals(where())) Sounds.move(this, k);
+        pickHero(); invalidate();
         return true;
     }
     @Override public boolean onKeyUp(int k, KeyEvent e) {
         if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-            if (okDown && !longDone) click();
+            if (okDown && !longDone) { Sounds.ok(this); click(); }
             okDown = false; invalidate(); return true;
         }
         return super.onKeyUp(k, e);
+    }
+    /** Lo que esta elegido: si una tecla no lo cambia, no suena. */
+    private String where() {
+        int f = row < rows().size() ? rows().get(row).focus : 0;
+        return tab + " " + row + " " + f + " " + bar + " " + barIx + " " + title + " " + menuIx + " " + dTo;
     }
     private void move(int dx, int dy) {
         if (detail != null) { menuIx = Math.max(0, Math.min(menu.size() - 1, menuIx + dx)); dTo = Math.max(0, Math.min(dMax, dTo + dy * 84)); return; }
@@ -349,8 +354,7 @@ final class HomeView extends View {
         Images.Img i = a.images.get(q.image, 288, 162);
         if (i != null) {
             if (z > 0) { p.setShader(null); p.setColor(i.tint); p.setAlpha((int) (60 * z)); RectF o = r2; o.set(r); o.inset(-10, -10); c.drawRoundRect(o, rad + 10, rad + 10, p); }
-            BitmapShader s = shaders.get(i.b);
-            if (s == null) shaders.put(i.b, s = new BitmapShader(i.b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            BitmapShader s = i.s;
             m.setScale(r.width() / i.b.getWidth(), r.height() / i.b.getHeight()); m.postTranslate(r.left, r.top); s.setLocalMatrix(m);
             sh.setShader(s); c.drawRoundRect(r, rad, rad, sh);
         } else {

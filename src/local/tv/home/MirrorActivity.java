@@ -94,10 +94,12 @@ public class MirrorActivity extends Activity implements SurfaceHolder.Callback {
         Screen(Context c) { super(c); setFocusable(true); setFocusableInTouchMode(true); setDefaultFocusHighlightEnabled(false); }
         @Override public boolean onKeyDown(int k, KeyEvent e) {
             boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER;
+            int was = ix; if (ok && e.getRepeatCount() == 0 && (state == CHOOSE || state == FAIL)) Sounds.ok(this);
             if (state == CHOOSE && k == KeyEvent.KEYCODE_DPAD_UP) ix = 0; else if (state == CHOOSE && k == KeyEvent.KEYCODE_DPAD_DOWN) ix = 1;
             else if (ok && e.getRepeatCount() == 0 && state == CHOOSE) { if (ix == 0) android(); else iphone(); }
             else if (ok && e.getRepeatCount() == 0 && state == FAIL) to(CHOOSE);
             else return super.onKeyDown(k, e);
+            if (ix != was) Sounds.move(this, k);
             invalidate(); return true;
         }
         private void text(Canvas c, String s, float x, float y, float size, int col, boolean m) {
