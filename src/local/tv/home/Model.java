@@ -20,18 +20,21 @@ final class Model {
     static final int APP_COLS = 5; // imagenes por fila en Aplicaciones
 
     static final class App {
-        String pkg, label; ComponentName cn; Bitmap icon, banner; boolean hasBanner; long lastUsed; boolean system, hidden; String input; /* id de entrada HDMI, si lo es */
+        String pkg, label; ComponentName cn; Bitmap icon, banner; boolean hasBanner; long lastUsed, used; float share; /* tiempo de uso y parte del total */ boolean system, hidden; String input; /* id de entrada HDMI, si lo es */
     }
     static final class Card implements Cloneable {
         String why; // "Porque has visto..."
         Card copy() { try { return (Card) clone(); } catch (CloneNotSupportedException e) { throw new AssertionError(e); } }
-        String key, pkg, title, sub, image, intent; int type; float progress = -1; long when; App app;
-        String desc, episode, meta; boolean movie, series, resume; Set<String> words; float score; int pos; // puesto que le da la app
+        String key, pkg, title, sub, image, intent; int type; float progress = -1; long when, since; App app;
+        String desc, episode, meta, genre, normalized;
+        String titleId() { if (normalized == null) normalized = titleKey(title); return normalized; }
+        boolean movie, series, resume, watched, fresh, planned; int season, number; float score; int pos; // puesto que le da la app
     }
     static final class Row {
         static final int CARDS = 0, APPS = 1;
         int kind; String title; App app; List<Card> cards = new ArrayList<>(); List<App> apps = new ArrayList<>();
         int size() { return kind == CARDS ? cards.size() : apps.size(); }
+        boolean fixed; // ya viene ordenada
         int focus; float off; // seleccion y desplazamiento horizontal
         String id() { return kind + "|" + title; }
     }
@@ -39,27 +42,34 @@ final class Model {
 
     final Context c; final SharedPreferences sp;
     private final Map<String, App> iconCache = new HashMap<>();
-    final Recs recs; final Movies movies; final Netflix netflix;
-    Model(Context c) { this.c = c; recs = new Recs(c); movies = new Movies(c); netflix = new Netflix(c); sp = c.getSharedPreferences("home", 0); }
+    final Recs recs; final Movies movies; private final Episodes episodes; final Netflix netflix;
+    Model(Context c) { this.c = c; recs = new Recs(c); movies = new Movies(c); episodes = new Episodes(c.getSharedPreferences("episodes", 0)); netflix = new Netflix(c); sp = c.getSharedPreferences("home", 0); }
 
     /** Paginas: 0 inicio, 1 peliculas, 2 series, 3 aplicaciones. Se llama fuera del hilo principal. */
     synchronized Page[] load() {
         List<App> all = apps();
         Map<String, App> by = new HashMap<>();
         for (App a : all) by.put(a.pkg, a);
-        long now = System.currentTimeMillis();
+        long now = System.currentTimeMillis(), used = 0;
         boolean usageOk = false;
-        for (App a : all) if (a.lastUsed > 0) usageOk = true;
+        for (App a : all) { if (a.lastUsed > 0) usageOk = true; used += a.used; }
+        for (App a : all) a.share = used > 0 ? a.used / (float) used : 0;
 
-        List<Card> next = new ArrayList<>();
+        List<Card> next = new ArrayList<>(); episodes.begin();
         LinkedHashMap<Long, Row> chans = new LinkedHashMap<>();
-        try { next = watchNext(by); } catch (Exception e) { Log.w(TAG, "watch_next", e); }
+        boolean read = false; try { next = watchNext(by, now); read = true; } catch (Exception e) { Log.w(TAG, "watch_next", e); }
         try { chans = previews(by); } catch (Exception e) { Log.w(TAG, "preview", e); }
+        if (read) {
+            Set<String> gone = sp.getStringSet("gone", Collections.<String>emptySet());
+            for (Card k : episodes.fromChannels(chans.values(), now)) if (!gone.contains(k.key + "@" + k.when)) next.add(k);
+            Collections.sort(next, (x, y) -> Long.compare(Math.max(y.when, y.since), Math.max(x.when, x.since))); // lo recien publicado, delante
+            episodes.end();
+        }
         colsOf = null; Map<String, String> texts = new HashMap<>(); rank(chans.values(), seen, texts);
         Log.i(TAG, "listas:" + stamp);
         List<Row> anime = new ArrayList<>(); // filas "Porque has visto...": van en Series
         if (by.containsKey(Recs.CR)) {
-            anime = recs.rows(by.get(Recs.CR), this);
+            anime = recs.rows(by.get(Recs.CR), this, chans.values());
             if (!anime.isEmpty() && anime.get(0).title.endsWith(Recs.TOP_ROW)) { // por delante de "Mas popular"
                 LinkedHashMap<Long, Row> all2 = new LinkedHashMap<>(); all2.put(-1L, anime.remove(0)); all2.putAll(chans); chans = all2;
             }
@@ -76,7 +86,13 @@ final class Model {
                 : a.app.pkg.compareTo(b.app.pkg));
 
         App cr = by.get(Recs.CR); if (cr == null || usageOk && now - cr.lastUsed >= USED_WINDOW) anime.clear();
-        List<Row> films = movies.rows(seen, rows, texts), mixed = mix(rows, anime, films);
+        List<Row> films = movies.rows(seen, rows, texts, false);
+        List<Row> series = movies.rows(seen, rows, texts, true);
+        Set<String> reasons = new HashSet<>();
+        for (Row r : anime) reasons.add(r.title);
+        for (Row r : series) if (reasons.add(r.title)) anime.add(r);
+        for (Row r : rows) if (!r.fixed) r.cards.sort((a, b) -> Float.compare(b.score, a.score));
+        List<Row> mixed = mix(rows, anime, films);
         Page home = new Page(), mov = new Page(), ser = new Page(), ap = new Page();
         home.hero = mov.hero = ser.hero = true;
         addMix(home, "Qué ver en tus aplicaciones", mixed, 0);
@@ -121,22 +137,29 @@ final class Model {
         if (!r.cards.isEmpty()) p.rows.add(r);
     }
 
-    /** Lo publicado por cada app, alternado con lo que sale de "Porque has visto...". */
+    /** Ordenar una vez por app para reutilizar la mezcla en las tres pestañas. */
     private static List<Row> mix(List<Row> rows, List<Row> anime, List<Row> films) {
-        List<Card> why = new ArrayList<>(); List<Row> per = new ArrayList<>(anime); per.addAll(films);
-        for (int i = 0; i < 6; i++) for (Row r : per) if (i < r.cards.size()) why.add(r.cards.get(i));
         LinkedHashMap<App, Row> out = new LinkedHashMap<>();
-        for (Row r : rows) { Row o = out.get(r.app); if (o == null) { out.put(r.app, o = new Row()); o.app = r.app; } o.cards.addAll(r.cards); }
-        for (Row o : out.values()) {
-            List<Card> own = o.cards, l = new ArrayList<>(); int n = 0;
-            for (Card k : why) if (k.app == o.app) { l.add(k); if (n < own.size()) l.add(own.get(n++)); }
-            l.addAll(own.subList(n, own.size())); o.cards = l;
+        for (Row r : rows) {
+            Row o = out.computeIfAbsent(r.app, app -> new Row());
+            o.app = r.app; for (Card k : r.cards) if (!k.watched) o.cards.add(k); // lo ya visto sigue en su fila, pero no se recomienda
         }
+        for (List<Row> group : Arrays.asList(anime, films)) for (Row r : group) {
+            for (int i = 0; i < Math.min(6, r.cards.size()); i++) {
+                Card k = r.cards.get(i);
+                Row o = out.get(k.app);
+                if (o != null && !k.watched) o.cards.add(k);
+            }
+        }
+        for (Row o : out.values()) o.cards.sort((a, b) -> Float.compare(affinity(b), affinity(a)));
         return new ArrayList<>(out.values());
     }
 
-    /** Una sugerencia de cada app por vuelta, empezando por la ultima usada: hasta 40, y 12 por app. */
-    private static void addMix(Page p, String title, List<Row> rows, int t) {
+    /** Parecido con lo visto, mas el tiempo que se dedica a cada app (0 a 1). */
+    static float affinity(Card k) { return k.score + (k.why != null ? .35f : 0f) + (k.app == null ? 0 : k.app.share); }
+
+    /** Una sugerencia por app y vuelta, empezando por las más afines. */
+    static void addMix(Page p, String title, List<Row> rows, int t) {
         LinkedHashMap<App, List<Card>> per = new LinkedHashMap<>();
         for (Row r : rows) for (Card k : r.cards) if (match(k, t)) {
             List<Card> l = per.get(r.app);
@@ -145,21 +168,30 @@ final class Model {
         }
         Row m = new Row(); m.title = title;
         Set<String> seen = new HashSet<>();
-        // Empieza por lo mas afin; desde la tercera vuelta, una de cada dos es lo mas destacado de la app, para variar
+        // Empieza por lo mas afin; una de cada cuatro es lo mas destacado de la app, para variar
         Map<List<Card>, List<Card>> top = new IdentityHashMap<>(); Map<List<Card>, int[]> at = new IdentityHashMap<>();
         for (List<Card> l : per.values()) {
             List<Card> o = new ArrayList<>(); for (Card k : l) if (k.why == null) o.add(k);
             Collections.sort(o, (a, b) -> a.pos - b.pos); top.put(l, o); at.put(l, new int[2]);
         }
-        for (int i = 0; i < 12; i++) for (List<Card> l : per.values()) {
+        List<List<Card>> ordered = new ArrayList<>(per.values());
+        ordered.sort((a, b) -> Float.compare(affinity(b.get(0)), affinity(a.get(0))));
+        for (int i = 0; i < 12; i++) for (List<Card> l : ordered) {
             if (m.cards.size() >= 40) break;
-            int w = i >= 2 && i % 2 == 0 ? 1 : 0; boolean ok = false;
+            int w = i % 4 == 3 ? 1 : 0; boolean ok = false;
             for (int go = 0; go < 2 && !ok; go++, w = 1 - w) { // si una fuente se acaba, sigue la otra
                 List<Card> from = w == 1 ? top.get(l) : l; int[] n = at.get(l);
-                while (n[w] < from.size() && !ok) { Card k = from.get(n[w]++); if (seen.add(k.title.toLowerCase(Locale.ROOT))) { m.cards.add(k); ok = true; } }
+                while (n[w] < from.size() && !ok) { Card k = from.get(n[w]++); if (seen.add(k.titleId())) { m.cards.add(k); ok = true; } }
             }
         }
         if (!m.cards.isEmpty()) p.rows.add(m);
+    }
+
+    private static final java.util.regex.Pattern SEPARATOR = java.util.regex.Pattern.compile("[^\\p{L}\\p{N}]+");
+    static String titleKey(String title) {
+        String flat = Movies.flat(title).trim();
+        String key = SEPARATOR.matcher(flat).replaceAll(" ").trim();
+        return key.isEmpty() ? flat : key;
     }
 
     // ---- entradas HDMI
@@ -219,7 +251,7 @@ final class Model {
                     iconCache.put(pkg + ver, a);
                 }
                 UsageStats u = use.get(pkg);
-                a.lastUsed = u == null ? 0 : u.getLastTimeUsed();
+                a.lastUsed = u == null ? 0 : u.getLastTimeUsed(); a.used = u == null ? 0 : u.getTotalTimeInForeground();
                 if (a.lastUsed < DAY * 365) a.lastUsed = 0;
                 a.hidden = hidden.contains(pkg);
                 out.put(pkg, a);
@@ -326,6 +358,7 @@ final class Model {
         k.desc = ld != null && ld.length() > (sd == null ? 0 : sd.length()) ? ld : sd;
         List<String> mt = new ArrayList<>();
         String se = s(q, "season_display_number"), en = s(q, "episode_display_number");
+        k.season = num(se); k.number = num(en);
         if (se != null && !se.isEmpty()) mt.add("Temporada " + se);
         if (en != null && !en.isEmpty()) mt.add("Episodio " + en);
         long du = n(q, "duration_millis") / 60000;
@@ -341,7 +374,7 @@ final class Model {
         // SkyShowtime marca todo como serie; el enlace dice lo que es
         if (k.pkg.startsWith("com.skyshowtime")) { k.series = k.intent.contains("SERIES"); k.movie = !k.series; }
         k.key = k.pkg + "|" + k.intent;
-        k.words = words(k.title + " " + s(q, "short_description") + " " + s(q, "genre") + " " + s(q, "canonical_genre"));
+        k.genre = s(q, "canonical_genre");
         return k;
     }
 
@@ -349,32 +382,52 @@ final class Model {
             + "despues antes todos todas nuevo nueva nuevos nuevas hacer tiene tienen puede pueden vida mundo serie series pelicula "
             + "hace horas dias semana semanas meses years their there which while after before about where these those other from with "
             + "that this into they them have been will when world life series season episode temporada episodio capitulo").split(" ")));
-    static final java.util.regex.Pattern MARKS = java.util.regex.Pattern.compile("\\p{M}"), WORD = java.util.regex.Pattern.compile("[^a-z0-9]+");
-    static Set<String> words(String x) {
-        Set<String> o = new HashSet<>();
-        x = MARKS.matcher(java.text.Normalizer.normalize(x.toLowerCase(Locale.ROOT), java.text.Normalizer.Form.NFD)).replaceAll("");
-        for (String w : WORD.split(x)) if (w.length() >= 4 && !COMMON.contains(w)) o.add(w);
-        return o;
+    static final java.util.regex.Pattern MARKS = java.util.regex.Pattern.compile("\\p{M}"), WORD = java.util.regex.Pattern.compile("[a-z0-9]{4,}");
+    // Texto ya normalizado. Evitar crear una cadena por cada palabra corta.
+    static Set<String> words(String flat, Set<String> vocabulary) {
+        Set<String> result = new HashSet<>();
+        java.util.regex.Matcher m = WORD.matcher(flat);
+        while (m.find()) {
+            String w = m.group();
+            if (vocabulary == null ? !COMMON.contains(w) : vocabulary.contains(w)) result.add(w);
+        }
+        return result;
     }
-    /** Ordena cada fila por parecido con lo que se esta viendo; las palabras raras pesan mas y lo reciente tambien. */
-    private static void rank(Collection<Row> rows, List<Card> seen, Map<String, String> texts) {
-        Map<String, Integer> df = new HashMap<>();
-        for (Row r : rows) for (Card k : r.cards) for (String w : k.words) df.merge(w, 1, Integer::sum);
+
+    /** Excluir lo visto y puntuar los clips. Movies se ocupa de películas y series. */
+    static void rank(Collection<Row> rows, List<Card> seen, Map<String, String> texts) {
         Set<String> titles = new HashSet<>();
-        for (Card k : seen) titles.add(k.title.toLowerCase(Locale.ROOT));
+        Map<String, Float> interests = new HashMap<>();
+        long now = System.currentTimeMillis();
+        for (Card k : seen) {
+            if (!titles.add(k.titleId()) || k.planned || titles.size() > 15) continue;
+            double days = k.when <= 0 ? 30 : Math.max(0, now - k.when) / (double) DAY;
+            float weight = (float) Math.pow(.5, days / 30);
+            if (k.progress >= 0) weight *= .15f + .85f * Math.min(1f, k.progress * 2);
+            for (String word : words(Movies.flat(Movies.text(k)), null)) interests.merge(word, weight, Float::sum);
+        }
+        Map<Card, Set<String>> clips = new HashMap<>();
+        Map<String, Integer> df = new HashMap<>();
         for (Row r : rows) {
             for (Iterator<Card> i = r.cards.iterator(); i.hasNext(); ) { Card k = i.next();
-                if (titles.contains(k.title.toLowerCase(Locale.ROOT))) { i.remove(); if (k.movie) texts.putIfAbsent(Movies.flat(k.title), Movies.text(k)); } } // ya esta en Seguir viendo; su sinopsis sirve para comparar
+                if (titles.contains(k.titleId())) { i.remove(); texts.putIfAbsent(Movies.flat(k.title), Movies.text(k)); } } // ya esta en Seguir viendo; su sinopsis sirve para comparar
             for (int n = 0; n < r.cards.size(); n++) {
-                Card k = r.cards.get(n); k.pos = n; k.score = -n * .02f; // a igualdad, el orden que propone la app
-                for (int j = 0; j < seen.size() && j < 15; j++) for (String w : seen.get(j).words)
-                    if (k.words.contains(w)) k.score += (1f - j * .05f) / df.get(w);
+                Card k = r.cards.get(n); k.pos = n; k.score = -Math.min(n, 30) * .01f; // a igualdad, el orden que propone la app
+                if (k.series || k.movie || interests.isEmpty()) continue;
+                Set<String> matches = words(Movies.flat(Movies.text(k)), interests.keySet());
+                if (matches.isEmpty()) continue;
+                clips.put(k, matches);
+                for (String w : matches) df.merge(w, 1, Integer::sum);
             }
-            Collections.sort(r.cards, (x, y) -> Float.compare(y.score, x.score));
+        }
+        // YouTube y otros clips: su app ya los ordena a la medida del usuario; las palabras solo afinan
+        for (Map.Entry<Card, Set<String>> e : clips.entrySet()) {
+            float s = 0; for (String w : e.getValue()) s += interests.get(w) / df.get(w);
+            e.getKey().score += Math.min(.3f, s);
         }
     }
 
-    private List<Card> watchNext(Map<String, App> by) {
+    private List<Card> watchNext(Map<String, App> by, long now) {
         Set<String> gone = sp.getStringSet("gone", Collections.<String>emptySet());
         List<Card> l = new ArrayList<>(), all = seen; all.clear();
         try (Cursor q = c.getContentResolver().query(Uri.parse("content://android.media.tv/watch_next_program"), null, null, null, null)) {
@@ -385,12 +438,12 @@ final class Model {
                 long dur = n(q, "duration_millis"), pos = n(q, "last_playback_position_millis");
                 if (dur > 0) k.progress = Math.min(1f, pos / (float) dur);
                 all.add(k);
-                if (k.pkg.equals(Recs.CR)) recs.learn(k.title, k.intent, num(s(q, "season_display_number")), num(s(q, "episode_display_number")), pos, dur, k.when);
+                if (k.pkg.equals(Recs.CR)) recs.learn(k.title, k.intent, k.season, k.number, pos, dur, k.when);
+                episodes.see(k, (int) n(q, "watch_next_type"), pos, now);
                 if (k.progress > .95f || gone.contains(k.key + "@" + k.when)) continue; // ya visto o quitado
                 k.resume = true; l.add(k);
             }
         }
-        Collections.sort(l, (x, y) -> Long.compare(y.when, x.when));
         Collections.sort(all, (x, y) -> Long.compare(y.when, x.when));
         return l;
     }

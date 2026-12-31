@@ -50,3 +50,16 @@ Para poner tu imagen de perfil, guárdala redonda y con fondo transparente en `r
 - La opción de iPhone usa la app AirPlay de algunos fabricantes (`com.homwee.*`) y no se ha probado con un iPhone.
 - Los vídeos protegidos no se ven por el modo espejo.
 - Conexiones que hace la app: AniList (títulos vistos en Crunchyroll), Netflix (número de los títulos que ella misma sugiere) y las carátulas de cada app.
+
+## Cómo se eligen las sugerencias
+
+- **Seguir viendo** avisa cuando sale el siguiente episodio de una serie que llevas al día: vuelve al principio de la fila con la marca «NUEVO». Depende de que la app lo publique en Android TV.
+- **Qué ver** compara géneros y sinopsis con lo que has visto y da más peso a las apps que más usas. Las que no abres en 30 días no salen. YouTube conserva su propio orden, que ya es personal.
+- **Porque has visto** funciona con películas y series, y guarda en la tele hasta 30 títulos de cada tipo. Lo que dejas antes del 10 % no cuenta, salvo que sea una serie ya empezada.
+- **Anime**: primero lo que Crunchyroll publica en esta tele. Si son menos de 8 series, se completa con AniList, que no distingue países: puede salir alguna que no esté en el tuyo.
+
+## Pruebas
+
+Después de compilar, `sh tests/run.sh`. Necesita `org.json:json:20250517` en `$ANDROID_TOOLCHAIN/json.jar`. Con `video`, `quieta` o `muda` simula además una sesión de espejo de minuto y medio (usa el puerto UDP 19000).
+
+Si el espejo se corta, `adb logcat -d -s TvHome` dice el motivo en la línea `wfd control`.

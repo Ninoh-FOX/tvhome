@@ -15,6 +15,7 @@ final class Miracast {
     private final String host; private final int port; private final Surface surface; private final Events ev;
     private volatile boolean stop, shown; private volatile Socket sock; private volatile DatagramSocket udp; private volatile OutputStream out;
     private int cseq = 0; private final Map<Integer, String> sent = new java.util.concurrent.ConcurrentHashMap<>(); private volatile String url, session; private volatile long idrAt;
+    private volatile long lastRtp; private static final int CHECK = 15000, PATIENCE = 75000;
 
     Miracast(String host, int port, Surface s, Events e) { this.host = host; this.port = port; surface = s; ev = e; }
     void start() { new Thread(this::control, "miracast").start(); }
@@ -70,21 +71,34 @@ final class Miracast {
                 catch (IOException e) { s.close(); if (stop || i > 14) throw new IOException("el móvil no responde"); Thread.sleep(500); }
             }
             if (stop) { close(); return; }
-            sock.setTcpNoDelay(true); sock.setSoTimeout(75000);
-            InputStream in = new BufferedInputStream(sock.getInputStream()); out = sock.getOutputStream();
+            sock.setTcpNoDelay(true); sock.setSoTimeout(CHECK);
+            BufferedInputStream in = new BufferedInputStream(sock.getInputStream()); out = sock.getOutputStream();
             DatagramSocket u = new DatagramSocket(null); udp = u; u.bind(new InetSocketAddress(RTP)); udp.setReceiveBufferSize(2 << 20); udp.setSoTimeout(500);
             rx = new Thread(this::receive, "miracast-rtp"); rx.setPriority(Thread.MAX_PRIORITY); rx.start();
+            int quiet = 0;
             while (!stop) {
-                Msg m = read(in); if (!m.first.startsWith("RTSP/1.0 200")) Log.i(Model.TAG, "wfd < " + m.first + " | " + m.body.trim().replace("\r\n", " / "));
+                // El silencio entre mensajes no es un corte: si llega video se sigue, y si no, se pregunta al movil antes de rendirse
+                in.mark(1);
+                try { if (in.read() < 0) throw new EOFException(); }
+                catch (SocketTimeoutException e) {
+                    if (session != null && alive()) { quiet = 0; continue; }
+                    if ((quiet += CHECK) >= PATIENCE) throw e;
+                    if (session != null) request("OPTIONS", "*", "Require: org.wfa.wfd1.0\r\n", "");
+                    continue;
+                }
+                in.reset(); quiet = 0; sock.setSoTimeout(PATIENCE); // un mensaje a medias no se puede retomar: se espera entero
+                Msg m = read(in); sock.setSoTimeout(CHECK); if (!m.first.startsWith("RTSP/1.0 200")) Log.i(Model.TAG, "wfd < " + m.first + " | " + m.body.trim().replace("\r\n", " / "));
                 if (m.first.startsWith("RTSP/")) answer(m); else if (!handle(m)) { why = "fin"; break; }
             }
         } catch (SocketTimeoutException e) { why = "se ha perdido la conexión"; }
-        catch (EOFException e) { why = shown ? "fin" : "el móvil ha cancelado"; }
+        catch (EOFException e) { why = shown ? "fin" : "el móvil ha cancelado"; Log.i(Model.TAG, "wfd: el móvil ha cerrado la conexión"); }
         catch (Exception e) { why = shown ? "fin" : String.valueOf(e.getMessage()); if (!stop) Log.w(Model.TAG, "wfd", e); }
-        boolean asked = stop; stop = true; close();
+        boolean asked = stop; stop = true; close(); Log.i(Model.TAG, "wfd control: " + (asked ? "cerrado desde la tele" : why));
         if (rx != null) try { rx.join(3000); } catch (InterruptedException e) { }
         if (!asked) ev.ended(why);
     }
+    /** Ha llegado imagen o sonido en los ultimos segundos. */
+    boolean alive() { long l = lastRtp; return l != 0 && System.nanoTime() - l < 5_000_000_000L; }
     private void answer(Msg m) throws IOException {
         int n = -1; try { n = Integer.parseInt(m.head.getOrDefault("cseq", "-1")); } catch (NumberFormatException e) { }
         String verb = sent.remove(n); if (verb == null) return;
@@ -109,7 +123,7 @@ final class Miracast {
             if ("SETUP".equals(trig)) request("SETUP", url, "Transport: RTP/AVP/UDP;unicast;client_port=" + RTP + "\r\n", "");
             else if ("PLAY".equals(trig) || "PAUSE".equals(trig)) request(trig, url, "Session: " + session + "\r\n", "");
             else if ("TEARDOWN".equals(trig)) { request("TEARDOWN", url, "Session: " + session + "\r\n", ""); return false; }
-        } else reply(m, "", "");
+        } else { reply(m, "", ""); if (verb.equals("TEARDOWN")) return false; }
         return true;
     }
     /** Pide una imagen completa cuando se pierden datos, como mucho una vez por segundo. */
@@ -119,27 +133,40 @@ final class Miracast {
     }
 
     // ---- RTP y MPEG-TS
-    private final byte[][] wait = new byte[128][]; private int next = -1, held;
+    private final byte[][] wait = new byte[128][]; private final long[] came = new long[128]; private int next = -1, held;
+    private static final long GAP = 35_000_000L; // lo que se espera un paquete que falta
     private void receive() {
-        byte[] b = new byte[65536]; DatagramPacket p = new DatagramPacket(b, b.length);
+        byte[] b = new byte[65536]; DatagramPacket p = new DatagramPacket(b, b.length); boolean waiting = false;
         try {
             while (!stop) {
+                if (held > 0) expire(System.nanoTime());
+                if (waiting != held > 0) udp.setSoTimeout((waiting = held > 0) ? 10 : 500);
                 p.setLength(b.length);
                 try { udp.receive(p); } catch (SocketTimeoutException e) { continue; }
                 int n = p.getLength(); if (n < 13 || (b[0] & 0xC0) != 0x80 || (b[1] & 0x7F) != 33) continue;
                 int seq = (b[2] & 255) << 8 | b[3] & 255, off = 12 + (b[0] & 15) * 4;
                 if ((b[0] & 16) != 0 && n > off + 4) off += 4 + ((b[off + 2] & 255) << 8 | b[off + 3] & 255) * 4;
                 if (off >= n) continue;
-                if (next < 0) next = seq;
-                int d = (short) (seq - next);
-                if (d < 0 && d > -1000) continue; // repetido o tarde; mas atras es que el movil ha vuelto a numerar
-                if (d < 0 || d >= 128) { Arrays.fill(wait, null); held = 0; next = seq; d = 0; lost(); }
-                if (d == 0) { ts(b, off, n); next = next + 1 & 65535; drain(); }
-                else { if (wait[seq & 127] == null) held++; wait[seq & 127] = Arrays.copyOfRange(b, off, n);
-                    if (held > 24) { while (wait[next & 127] == null) next = next + 1 & 65535; lost(); drain(); } }
+                packet(b, off, n, seq, lastRtp = System.nanoTime());
             }
         } catch (IOException | RuntimeException e) { if (!stop) { Log.w(Model.TAG, "rtp", e); close(); } } // sin recepcion no hay espejo: control() termina y avisa
         finally { release(); }
+    }
+    void packet(byte[] b, int off, int n, int seq, long now) {
+        if (next < 0) next = seq;
+        int d = (short) (seq - next);
+        if (d < 0 && d > -1000) return; // repetido o tarde; mas atras es que el movil ha vuelto a numerar
+        if (d < 0 || d >= 128) { Arrays.fill(wait, null); held = 0; next = seq; d = 0; lost(); }
+        if (d == 0) { ts(b, off, n); next = next + 1 & 65535; drain(); }
+        else if (wait[seq & 127] == null) { held++; came[seq & 127] = now; wait[seq & 127] = Arrays.copyOfRange(b, off, n); expire(now); }
+    }
+    /** Da por perdido cada hueco cuando vence su propia espera o si ya hay demasiado detras. */
+    void expire(long now) {
+        while (held > 0) {
+            int k = next; while (wait[k & 127] == null) k = k + 1 & 65535;
+            if (held <= 24 && now - came[k & 127] < GAP) return;
+            next = k; lost(); drain();
+        }
     }
     private void drain() { for (byte[] w; (w = wait[next & 127]) != null; next = next + 1 & 65535) { wait[next & 127] = null; held--; ts(w, 0, w.length); } }
     private int lost, busy;

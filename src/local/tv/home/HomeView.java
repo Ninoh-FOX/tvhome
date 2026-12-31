@@ -386,7 +386,7 @@ final class HomeView extends View {
             RectF o = r2; o.set(r); o.inset(-4, -4); c.drawRoundRect(o, rad + 4, rad + 4, p); p.setStyle(Paint.Style.FILL); p.setAlpha(255); }
         if (q.resume && !small) {
             p.setShader(null); p.setColor(0xB0202124); RectF o = r2; o.set(r.left + 13, r.bottom - 50, r.left + 118, r.bottom - 26);
-            c.drawRoundRect(o, 8, 8, p); center(c, q.progress > 0.01f ? "REANUDAR" : "SIGUIENTE", o.centerX(), o.centerY() + 5, 12, TXT, med, 100);
+            c.drawRoundRect(o, 8, 8, p); center(c, q.fresh ? "NUEVO" : q.progress > 0.01f ? "REANUDAR" : "SIGUIENTE", o.centerX(), o.centerY() + 5, 12, TXT, med, 100);
             if (q.progress >= 0) {
                 p.setColor(0x80FFFFFF); o.set(r.left + 16, r.bottom - 19, r.right - 16, r.bottom - 14); c.drawRoundRect(o, 3, 3, p);
                 p.setColor(0xFFFFFFFF); o.right = o.left + Math.max(3, o.width() * q.progress); c.drawRoundRect(o, 3, 3, p);
@@ -400,7 +400,7 @@ final class HomeView extends View {
         if (!small && z > 0.02f) {
             int A = (int) (255 * z) << 24;
             text(c, q.title, x, y + h + 32, 17, A | 0xE8EAED, med, w + 10);
-            String s = q.resume ? q.app.label : q.why != null ? q.why : q.sub;
+            String s = q.resume ? q.fresh ? "Nuevo episodio" + (q.number > 0 ? " " + q.number : "") + "  ·  " + q.app.label : q.app.label : q.why != null ? q.why : q.sub;
             if (s != null) text(c, s.replace('\n', ' '), x, y + h + 56, 15, A | 0x9AA0A6, reg, w + 10);
         }
     }

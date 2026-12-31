@@ -54,12 +54,17 @@ public class MirrorActivity extends Activity implements SurfaceHolder.Callback {
             try { UpdateJob.stream(c, helper(c, ""), s, l -> h.post(() -> { if (adb == s) line(l); }), helper(c, " off")); }
             catch (Exception e) { if (!s.isClosed()) Log.w(Model.TAG, "espejo", e); err = "No se ha podido encender el receptor"; }
             finally { live.decrementAndGet(); }
-            final String m = err; h.post(() -> { if (adb == s) fail(m); });
+            final String m = err; h.post(() -> helperGone(s, m));
         }, "espejo").start();
     }
     private boolean gone; // el movil conectado ha salido de la red de la tele
     /** Suelta la conexion con el movil sin dejar de anunciar la tele. */
     private void drop() { gen++; gone = false; peer = null; h.removeCallbacks(late); if (cast != null) { cast.stop(); cast = null; } }
+    /** Sin adb no hay anuncio, pero si el movil sigue enviando no se corta: se espera a que deje de llegar. */
+    private void helperGone(Socket s, String m) {
+        if (adb != s) return;
+        if (state == PLAY && cast != null && cast.alive()) h.postDelayed(() -> helperGone(s, m), 2000); else fail(m);
+    }
     private void line(String l) {
         Log.i(Model.TAG, "espejo " + l); String[] p = l.split(" ", 4);
         switch (p[0]) {

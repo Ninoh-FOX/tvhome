@@ -55,7 +55,7 @@ final class Recs {
     }
 
     // ---- consulta
-    private static final int FMT = 3;
+    private static final int FMT = 4;
     /** Una vez al dia; si falla, se reintenta como mucho cada hora. */
     boolean due() { // FMT sube cuando cambia lo que se guarda, para no esperar un dia
         long now = System.currentTimeMillis(), age = now - sp.getLong("at", 0), tried = now - sp.getLong("tried", 0);
@@ -96,13 +96,6 @@ final class Recs {
     private static final Pattern NEW = Pattern.compile("/series/([A-Z0-9]{6,12})"), OLD = Pattern.compile("crunchyroll\\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?([a-z0-9-]+)/?$");
     /** Id de la serie en Crunchyroll, o null si no se puede abrir directamente. */
     private String crId(JSONObject m) {
-        if (byId == null) {
-            byId = new HashMap<>(); bySlug = new HashMap<>();
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getResources().openRawResource(R.raw.crunchyroll)))) {
-                for (String s; (s = r.readLine()) != null; ) { String[] p = s.split("\t"); if (p.length < 3) continue;
-                    if (!p[0].isEmpty()) byId.put(p[0], p[2]); if (!p[1].isEmpty()) bySlug.put(p[1], p[2]); }
-            } catch (IOException e) { Log.w(Model.TAG, "tabla", e); }
-        }
         JSONArray l = m.optJSONArray("externalLinks"); boolean on = false; String slug = null;
         for (int i = 0; l != null && i < l.length(); i++) {
             JSONObject x = l.optJSONObject(i); if (x == null || !"Crunchyroll".equals(x.optString("site"))) continue;
@@ -110,6 +103,13 @@ final class Recs {
             if (a.find()) return a.group(1); if (b.find()) slug = b.group(1);
         }
         if (!on) return null; // AniList no lo situa en Crunchyroll
+        if (byId == null) {
+            byId = new HashMap<>(); bySlug = new HashMap<>();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getResources().openRawResource(R.raw.crunchyroll)))) {
+                for (String s; (s = r.readLine()) != null; ) { String[] p = s.split("\t"); if (p.length < 3) continue;
+                    if (!p[0].isEmpty()) byId.put(p[0], p[2]); if (!p[1].isEmpty()) bySlug.put(p[1], p[2]); }
+            } catch (IOException e) { Log.w(Model.TAG, "tabla", e); }
+        }
         String s = slug == null ? null : bySlug.get(slug); return s != null ? s : byId.get("" + m.optInt("id"));
     }
 
@@ -143,7 +143,7 @@ final class Recs {
                     // apaisadas primero y el cartel solo como reserva; bannerImage no: es una tira de 1900x400
                     JSONObject v = m.optJSONObject("trailer"), cov = m.optJSONObject("coverImage"); String img = Images.art(cr) + (v != null && "youtube".equals(v.optString("site")) && !v.isNull("id") ? " https://i.ytimg.com/vi/" + v.optString("id") + "/hqdefault.jpg" : "")
                             + (cov == null || cov.isNull("extraLarge") ? "" : " " + cov.optString("extraLarge"));
-                    best.put(cr, o = new JSONObject().put("cr", cr).put("title", name).put("image", img).put("score", 0).put("from", new JSONObject())
+                    best.put(cr, o = new JSONObject().put("cr", cr).put("title", name).put("romaji", t.optString("romaji")).put("image", img).put("score", 0).put("from", new JSONObject())
                             .put("desc", m.isNull("description") ? "" : m.optString("description").replaceAll("<[^>]*>", "").replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replaceAll("\\s*\\n\\s*", "\n").trim())
                             .put("genres", g == null ? "" : g.join(", ").replace("\"", "")).put("year", m.optInt("seasonYear")).put("eps", m.optInt("episodes")));
                 }
@@ -158,40 +158,68 @@ final class Recs {
     private static String norm(String s) { return NORM.matcher(s.toLowerCase(Locale.ROOT)).replaceAll(""); }
 
     // ---- filas
+    /** Con menos series confirmadas que estas, se completa con el catalogo general. */
+    private static final int ENOUGH = 8;
     /** "Recomendado para ti" y hasta tres "Porque has visto...", sin repetir series entre ellas. */
-    List<Row> rows(App app, Model md) {
+    List<Row> rows(App app, Model md, Collection<Row> channels) {
         List<Row> out = new ArrayList<>(); if (!file.exists()) return out;
         try {
             JSONObject d; try (InputStream in = new FileInputStream(file)) { d = new JSONObject(new String(Images.read(in), "UTF-8")); }
             JSONArray it = d.getJSONArray("items"), seeds = d.getJSONArray("seeds"); Set<String> hidden = new HashSet<>();
             JSONObject h = hist(); for (Iterator<String> i = h.keys(); i.hasNext(); ) hidden.add(norm(i.next())); // ya empezadas
-            Set<String> no = md.noSet(); Row top = new Row(); top.app = app; top.title = app.label + " · " + TOP_ROW; Set<String> used = new HashSet<>();
-            for (int i = 0; i < it.length() && top.cards.size() < 15; i++) {
-                JSONObject o = it.getJSONObject(i); if (hidden.contains(norm(o.getString("title"))) || hid(no, app, o)) continue;
+            // Lo que Crunchyroll publica en esta tele esta en el catalogo del pais, con su idioma: va primero, y si basta, solo eso.
+            // AniList no sabe de paises, asi que el resto puede incluir alguna serie que aqui no este.
+            Map<String, Card> local = new HashMap<>(); for (Row r : channels) if (r.app == app) for (Card k : r.cards) index(local, k);
+            Set<String> no = md.noSet(), used = new HashSet<>(); List<JSONObject> l = new ArrayList<>(), rest = new ArrayList<>();
+            for (int i = 0; i < it.length(); i++) {
+                JSONObject o = it.getJSONObject(i); Card k = match(local, o);
+                if (hidden.contains(norm(o.getString("title"))) || hidden.contains(norm(o.optString("romaji"))) || k != null && hidden.contains(norm(k.title)) || hid(no, app, o)) continue;
+                (k != null ? l : rest).add(o);
+            }
+            int sure = l.size(); if (sure < ENOUGH) l.addAll(rest);
+            Log.i(Model.TAG, "anime: " + sure + " confirmadas en la tele, " + rest.size() + " sin confirmar" + (sure < ENOUGH ? ", se usan todas" : ""));
+            Row top = new Row(); top.app = app; top.fixed = true; top.title = app.label + " · " + TOP_ROW;
+            int max = sure < ENOUGH ? 15 : Math.min(15, Math.max(ENOUGH, sure / 2)); // el resto, para las filas por serie
+            for (JSONObject o : l) {
+                if (top.cards.size() >= max) break;
                 JSONObject f = o.getJSONObject("from"); String why = null;
                 for (Iterator<String> k = f.keys(); k.hasNext(); ) { String q = k.next(); if (why == null || f.getDouble(q) > f.getDouble(why)) why = q; }
-                top.cards.add(card(o, app, why)); used.add(o.getString("cr"));
+                add(top, o, app, local, why); used.add(o.getString("cr"));
             }
             if (!top.cards.isEmpty()) out.add(top);
             for (int s = 0; s < seeds.length() && out.size() < 4; s++) {
-                final String seed = seeds.getString(s); List<JSONObject> l = new ArrayList<>();
-                for (int i = 0; i < it.length(); i++) { JSONObject o = it.getJSONObject(i);
-                    if (o.getJSONObject("from").has(seed) && !used.contains(o.getString("cr")) && !hidden.contains(norm(o.getString("title"))) && !hid(no, app, o)) l.add(o); }
-                if (l.size() < 4) continue;
-                Collections.sort(l, (a, b) -> Double.compare(b.optJSONObject("from").optDouble(seed), a.optJSONObject("from").optDouble(seed)));
+                final String seed = seeds.getString(s); List<JSONObject> m = new ArrayList<>();
+                for (JSONObject o : l) if (o.getJSONObject("from").has(seed) && !used.contains(o.getString("cr"))) m.add(o);
+                if (m.size() < 4) continue;
+                Collections.sort(m, (a, b) -> Double.compare(b.optJSONObject("from").optDouble(seed), a.optJSONObject("from").optDouble(seed)));
                 Row r = new Row(); r.app = app; r.title = "Porque has visto " + seed;
-                for (JSONObject o : l) if (r.cards.size() < 15) { r.cards.add(card(o, app, seed)); used.add(o.getString("cr")); }
+                for (JSONObject o : m) if (r.cards.size() < 15) { add(r, o, app, local, seed); used.add(o.getString("cr")); }
                 out.add(r);
             }
         } catch (Exception e) { Log.w(Model.TAG, "filas anime", e); }
         return out;
+    }
+    private static final Pattern ID = Pattern.compile("/series/([A-Z0-9]{6,12})\\b|series\\?id=([A-Z0-9]{6,12})\\b");
+    static void index(Map<String, Card> local, Card k) {
+        Matcher m = ID.matcher(k.intent); if (m.find()) local.putIfAbsent("id:" + (m.group(1) != null ? m.group(1) : m.group(2)), k);
+        else local.putIfAbsent(k.titleId(), k);
+    }
+    static Card match(Map<String, Card> local, JSONObject o) {
+        Card k = local.get("id:" + o.optString("cr")); if (k == null) k = local.get(Model.titleKey(o.optString("title")));
+        String r = o.optString("romaji"); return k != null || r.isEmpty() ? k : local.get(Model.titleKey(r));
+    }
+    /** La ficha de la app si la hay; si no, una con los datos de AniList. */
+    private static void add(Row r, JSONObject o, App app, Map<String, Card> local, String why) throws JSONException {
+        Card m = match(local, o), k = m == null ? card(o, app, why) : m.copy();
+        if (m != null) { k.series = true; k.movie = false; k.why = "Porque has visto " + why; if (k.image == null || k.image.isEmpty()) k.image = o.getString("image"); }
+        k.score = 1.5f - r.cards.size() * .05f; r.cards.add(k);
     }
     private static String link(JSONObject o) throws JSONException { return "crunchyroll://series?id=" + o.getString("cr"); }
     private static boolean hid(Set<String> no, App app, JSONObject o) throws JSONException { return Model.unwanted(no, app.pkg, o.getString("title"), link(o)); }
     private static Card card(JSONObject o, App app, String why) throws JSONException {
         Card k = new Card(); k.app = app; k.pkg = app.pkg; k.title = o.getString("title"); k.image = o.getString("image");
         k.intent = link(o); k.key = k.pkg + "|" + k.intent + "|r"; k.series = true; k.type = 1;
-        k.why = "Porque has visto " + why; k.desc = o.getString("desc"); k.sub = k.desc; k.words = new HashSet<>();
+        k.why = "Porque has visto " + why; k.desc = o.getString("desc"); k.sub = k.desc;
         List<String> m = new ArrayList<>(); if (o.optInt("year") > 0) m.add("" + o.optInt("year"));
         if (o.optInt("eps") > 0) m.add(o.optInt("eps") + " episodios"); if (!o.optString("genres").isEmpty()) m.add(o.optString("genres"));
         k.meta = String.join("  ·  ", m); return k;
