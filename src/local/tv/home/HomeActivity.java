@@ -17,7 +17,7 @@ public class HomeActivity extends Activity {
     Model model; Images images; HomeView view;
     private final Handler h = new Handler(Looper.getMainLooper());
     private HandlerThread bg; private Handler work;
-    private volatile boolean started, asking;
+    volatile boolean started; private volatile boolean asking; private boolean seen; int starts; // veces que se ha vuelto a Inicio
     private final Runnable reload = () -> { if (started) load(); };
 
     @Override protected void onCreate(Bundle b) {
@@ -52,7 +52,6 @@ public class HomeActivity extends Activity {
         try { ((TvInputManager) getSystemService(TV_INPUT_SERVICE)).registerCallback(tvcb, h); } catch (Exception e) { Log.w(Model.TAG, "tif", e); }
         try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).registerDefaultNetworkCallback(net, h); }
         catch (Exception e) { Log.w(Model.TAG, "red", e); }
-        load();
         try { UpdateJob.schedule(this); } catch (Exception e) { Log.w(Model.TAG, "job", e); }
         apps(); pair(getIntent());
     }
@@ -79,7 +78,7 @@ public class HomeActivity extends Activity {
     private void net(NetworkCapabilities k) {
         if (state.set(k) && started) view.invalidate();
         h.removeCallbacks(lost);
-        if (!state.on) h.postDelayed(lost, 4000);
+        if (!state.on) { if (!told) h.postDelayed(lost, 4000); }
         else if (told && state.internet) { told = false; say("Conexión recuperada"); }
     }
     private final Runnable lost = () -> { told = true; say("Se ha perdido la conexión Wi-Fi"); };
@@ -95,7 +94,7 @@ public class HomeActivity extends Activity {
             catch (Throwable t) { Log.e(Model.TAG, "load", t); }
         });
     }
-    @Override protected void onStart() { super.onStart(); if (dup) return; MirrorActivity.cleanup(this); started = true; images.resume(); soon(300); }
+    @Override protected void onStart() { super.onStart(); if (dup) return; MirrorActivity.cleanup(this); noTimeout(); started = true; starts++; images.resume(); if (seen) soon(300); else { seen = true; load(); } } // la primera, directa: un aviso no la puede aplazar
     @Override protected void onStop() {
         super.onStop(); if (dup) return; started = false; h.removeCallbacks(reload); images.pause(); view.dropBackdrop();
     }
@@ -116,7 +115,14 @@ public class HomeActivity extends Activity {
 
     // ---- salvapantallas: solo con Inicio delante y sin tocar el mando. El de Android se deja sin plazo, porque saltaria tambien en las apps
     private static final long IDLE = 30 * 60000L;
-    private final Runnable idle = () -> new Thread(() -> { try { UpdateJob.shell(getApplicationContext(), UpdateJob.DREAM, false); }
+    /** La tele devuelve a veces este plazo al de fabrica (2 h) y entonces Android lo lanzaria sobre las apps, el HDMI o AirPlay. */
+    private void noTimeout() {
+        if (Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, 0) == Integer.MAX_VALUE) return;
+        final Context c = getApplicationContext();
+        new Thread(() -> { try { UpdateJob.shell(c, "settings put system screen_off_timeout " + Integer.MAX_VALUE, false); Log.i(Model.TAG, "salvapantallas: plazo de Android quitado"); }
+            catch (Exception e) { Log.w(Model.TAG, "salvapantallas", e); } }).start();
+    }
+    private final Runnable idle = () -> new Thread(() -> { try { UpdateJob.dream(getApplicationContext()); }
         catch (Exception e) { Log.w(Model.TAG, "salvapantallas", e); } }).start();
     private void idle(boolean on) { h.removeCallbacks(idle); if (on) h.postDelayed(idle, IDLE); }
     @Override protected void onResume() { super.onResume(); if (!dup) idle(true); }
@@ -141,8 +147,8 @@ public class HomeActivity extends Activity {
     }
     /** Entra en el HDMI y cambia un instante de modo de imagen para que la tele vuelva a cargar todo el perfil. */
     void refreshInput(final String id) {
-        openInput(id);
-        h.postDelayed(() -> { PanelActivity.reapply(getApplicationContext()); }, 4000);
+        openInput(id); final int n = starts;
+        h.postDelayed(() -> { if (!started && n == starts) PanelActivity.reapply(getApplicationContext()); }, 4000); // si ya se ha vuelto a Inicio, no
     }
     /** El enlace lo escribe otra app: solo se permite que abra esa misma app. */
     void open(Model.Card k) {
@@ -160,7 +166,7 @@ public class HomeActivity extends Activity {
     void settings() { if (!go(new Intent(this, PanelActivity.class))) say("No se pueden abrir los ajustes"); }
     void accounts() { if (!go(new Intent(Settings.ACTION_SYNC_SETTINGS))) go(new Intent(Settings.ACTION_SETTINGS)); }
     void ambient() {
-        new Thread(() -> { try { UpdateJob.shell(this, UpdateJob.DREAM, false); }
+        new Thread(() -> { try { UpdateJob.dream(this); }
             catch (Exception e) { Log.w(Model.TAG, "salvapantallas", e); h.post(() -> say("El salvapantallas no está disponible")); } }).start();
     }
     /** Reinicio o apagado completo, no suspension. Al apagarse se corta la conexion: ese error no cuenta. */

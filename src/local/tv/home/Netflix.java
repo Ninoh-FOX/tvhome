@@ -27,11 +27,11 @@ final class Netflix {
     }
     /** Consulta lo pendiente, de uno en uno, y avisa si ha averiguado algo. */
     void fetch(Runnable done) {
-        final List<String> l; synchronized (this) { if (System.currentTimeMillis() < retry || !asking.isEmpty() || todo.isEmpty()) return; l = new ArrayList<>(todo); asking.addAll(l); todo.clear(); }
+        final List<String> l; synchronized (this) { if (android.os.SystemClock.elapsedRealtime() < retry || !asking.isEmpty() || todo.isEmpty()) return; l = new ArrayList<>(todo); asking.addAll(l); todo.clear(); }
         new Thread(() -> {
             int n = 0; boolean more = false;
             for (String id : l) try { char t = look(id); if (t != 0) n++; sp.edit().putString(id, t != 0 ? String.valueOf(t) : "" + System.currentTimeMillis()).apply(); }
-                catch (IOException | RuntimeException e) { Log.w(Model.TAG, "netflix", e); retry = System.currentTimeMillis() + 600000; break; }
+                catch (IOException | RuntimeException e) { Log.w(Model.TAG, "netflix", e); retry = android.os.SystemClock.elapsedRealtime() + 600000; break; }
             synchronized (this) { asking.clear(); more = !todo.isEmpty(); } Log.i(Model.TAG, "netflix: " + n + " de " + l.size()); if (n > 0 || more) done.run();
         }, "netflix").start();
     }

@@ -26,7 +26,8 @@
       </intent-filter>
     </activity>
     <activity android:name=".PanelActivity" android:exported="false" android:theme="@style/Panel" android:launchMode="singleTask"
-        android:taskAffinity="local.tv.home.panel" android:excludeFromRecents="true" android:screenOrientation="landscape"/>
+        android:taskAffinity="local.tv.home.panel" android:excludeFromRecents="true" android:screenOrientation="landscape"
+        android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode"/>
     <activity android:name=".MirrorActivity" android:exported="false" android:theme="@style/Home" android:launchMode="singleTask"
         android:taskAffinity="local.tv.home.mirror" android:excludeFromRecents="true" android:screenOrientation="landscape"
         android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode"/>

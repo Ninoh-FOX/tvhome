@@ -33,7 +33,7 @@ final class HomeView extends View {
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG), sh = new Paint(p);
     private final TextPaint t = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Typeface reg = Typeface.create("sans-serif", Typeface.NORMAL), med = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-    private final RectF r = new RectF(), r2 = new RectF(); private final Matrix m = new Matrix();
+    private final RectF r = new RectF(), r2 = new RectF();
     private final Drawable icPerson, icInput, icAmb, icSet, icPow; private Bitmap avatar;
     private final LinearGradient gLeft, gBottom;
     private final java.text.SimpleDateFormat clock = new java.text.SimpleDateFormat("HH:mm", Locale.getDefault());
@@ -169,7 +169,7 @@ final class HomeView extends View {
         final Row x = rows().get(row); if (x.focus >= x.size()) return;
         if (x.kind == Row.APPS) {
             final App q = x.apps.get(x.focus); openMenu(q.label);
-            if (q.input != null) { add("Reaplicar imagen", () -> a.refreshInput(q.input)); add("Ajustes de imagen", () -> { a.openInput(q.input); postDelayed(() -> KeyService.picture(a), 2500); }); add("Todas las entradas", this::inputs); return; }
+            if (q.input != null) { add("Reaplicar imagen", () -> a.refreshInput(q.input)); add("Ajustes de imagen", () -> { a.openInput(q.input); final int n = a.starts; postDelayed(() -> { if (!a.started && n == a.starts) KeyService.picture(a); }, 2500); }); add("Todas las entradas", this::inputs); return; }
             if (tab == 0) add("Mover", () -> { moveApp = q; });
             add(q.hidden ? "Mostrar en Inicio" : "Ocultar de Inicio", () -> { a.model.hide(q, !q.hidden); a.soon(0); });
             add("Información", () -> a.info(q));
@@ -212,6 +212,7 @@ final class HomeView extends View {
     private final Runnable late = () -> { pickBack(); invalidate(); };
     private void pickBack() {
         if (hero == null) { back = prev = null; return; }
+        if (!bar && row > 0) { removeCallbacks(late); return; } // no se ve: al volver arriba se pide
         long w = heroSince + 250 - SystemClock.uptimeMillis(); // no descarga fondos mientras se pasa deprisa
         removeCallbacks(late);
         if (w > 0) { postDelayed(late, w); return; }
@@ -230,7 +231,8 @@ final class HomeView extends View {
         if (n == 0) zoom.remove(o); else zoom.put(o, n);
         return n;
     }
-    private static float rowH(Row x, float f, boolean hero0, float sc) {
+    private float rowH(Row x, float f, boolean hero0, float sc) {
+        if (tab == 3) return x.title.isEmpty() ? 168 : 215;
         if (x.kind == Row.APPS) return x.title.isEmpty() ? 172 : 247;
         if (hero0) return 165 + 65 * sc;
         return 225 + 79 * f;
@@ -243,6 +245,7 @@ final class HomeView extends View {
         moving = false;
         c.save(); float s = getWidth() / 1280f; c.scale(s, s);
         c.drawColor(BG);
+        if (detail != null) { drawDetail(c, k); c.restore(); if (moving) postInvalidateOnAnimation(); return; } // tapa todo lo demas
         List<Row> rs = rows(); boolean hh = hasHero();
         float top = hh ? 404 : 169;
         // posicion de cada fila
@@ -264,7 +267,7 @@ final class HomeView extends View {
         }
         if (rs.isEmpty()) text(c, loaded ? "Tus aplicaciones no ofrecen nada en este apartado" : "Cargando…", LEFT, 200, 24, DIM, reg, 1000);
         drawBar(c, -scroll);
-        if (detail != null) drawDetail(c, k); else if (menu != null) drawMenu(c);
+        if (menu != null) drawMenu(c);
         if (moveApp != null) { p.setShader(null); p.setColor(0xF0303134); r.set(440, 640, 840, 696); c.drawRoundRect(r, 28, 28, p);
             center(c, "Izquierda y derecha para mover · OK para dejar", 640, 675, 17, TXT, reg, 380); }
         c.restore();
@@ -272,7 +275,7 @@ final class HomeView extends View {
     }
 
     private void drawBack(Canvas c, long now, float al) {
-        if (al <= 0 || back == null) return;
+        if (al <= 0 || back == null) { prev = null; return; }
         float f = Math.min(1, (now - backAt) / 350f); if (f < 1) moving = true; else prev = null;
         for (int i = 0; i < 2; i++) {
             Images.Img b = i == 0 ? prev : back; if (b == null) continue;
@@ -280,8 +283,8 @@ final class HomeView extends View {
             r.set(0, 0, 1280, 720); c.drawBitmap(b.b, null, r, p);
         }
         p.setColor(0xFF000000); p.setAlpha((int) (255 * al));
-        p.setShader(gLeft); c.drawRect(0, 0, 1280, 720, p);
-        p.setShader(gBottom); c.drawRect(0, 0, 1280, 720, p);
+        p.setShader(gLeft); c.drawRect(0, 0, 900, 720, p);
+        p.setShader(gBottom); c.drawRect(0, 260, 1280, 720, p);
         p.setShader(null); p.setAlpha(255);
     }
     private String heroFor; private StaticLayout heroLay; // titulo largo ya compuesto
@@ -316,12 +319,12 @@ final class HomeView extends View {
             if (x.app != null) { p.setShader(null); p.setAlpha(255); r.set(LEFT, y - 14, LEFT + 28, y + 14); c.drawBitmap(x.app.icon, null, r, p); tx += 40; }
             text(c, x.title, tx, y + 8, 24, mix(DIM, TXT, f), reg, 1000);
         }
-        boolean apps = x.kind == Row.APPS;
-        float w = apps ? 100 : small ? 204 : 261, h = apps ? 100 : small ? 115 : 147, pitch = apps ? 121 : small ? 231 : 288;
+        boolean apps = x.kind == Row.APPS, wide = apps && tab == 3;
+        float w = wide ? 204 : apps ? 100 : small ? 204 : 261, h = wide ? 115 : apps ? 100 : small ? 115 : 147, pitch = wide ? 230.5f : apps ? 121 : small ? 231 : 288;
         float cy = y + (small ? 32 : 47), n = x.size();
         if (x.title.isEmpty()) cy = y;
         // la seleccion se queda a la izquierda, como en Google TV
-        float to = apps ? Math.max(0, x.focus - 8) * pitch : Math.min(x.focus, Math.max(0, n - 4)) * pitch;
+        float to = wide ? 0 : apps ? Math.max(0, x.focus - 8) * pitch : Math.min(x.focus, Math.max(0, n - 4)) * pitch;
         x.off = ease(x.off, to, k);
         for (int pass = 0; pass < 2; pass++) for (int i = 0; i < n; i++) {
             boolean sel = i == x.focus;
@@ -332,7 +335,8 @@ final class HomeView extends View {
             // la misma caratula puede salir en dos filas: solo crece en la suya
             boolean fz = sel && on;
             float z = fz || (sel && f > 0) ? zoomOf(key(x, i), fz, kz) : zoomOf(key(x, i), false, kz);
-            if (apps) drawApp(c, (App) o, cx, cy, z, f); else drawCard(c, (Card) o, cx, cy, w, h, z, f, small, x.app == null);
+            if (wide) drawBanner(c, (App) o, cx, cy, w, h, z);
+            else if (apps) drawApp(c, (App) o, cx, cy, z, f); else drawCard(c, (Card) o, cx, cy, w, h, z, f, small, x.app == null);
         }
     }
     private final Map<Row, Object[]> keys = new WeakHashMap<>();
@@ -348,8 +352,19 @@ final class HomeView extends View {
             p.setAlpha((int) (200 * z)); c.drawCircle(mx, my, rad + 4, p); p.setStyle(Paint.Style.FILL); }
         p.setShader(null); p.setColor(0xFF000000); p.setAlpha(q.hidden ? 90 : 255);
         r.set(mx - rad, my - rad, mx + rad, my + rad); c.drawBitmap(q.icon, null, r, p); p.setAlpha(255);
-        float la = tab == 3 ? 1 : Math.max(f, .0f);
+        float la = f;
         if (la > 0) center(c, q.label, mx, y + 132, 16, ((int) (255 * la) << 24) | (mix(DIM, TXT, z) & 0xFFFFFF), z > .5f ? med : reg, 116);
+    }
+
+    /** Aplicaciones: imagen apaisada; el nombre sale en la elegida, y siempre en las que no traen imagen propia. */
+    private void drawBanner(Canvas c, App q, float x, float y, float w, float h, float z) {
+        float dx = 8 * z, dy = dx * h / w;
+        r.set(x - dx, y - dy, x + w + dx, y + h + dy);
+        p.setShader(null); p.setColor(0xFF000000); p.setAlpha(q.hidden ? 90 : 255); c.drawBitmap(q.banner, null, r, p); p.setAlpha(255);
+        if (z > 0) { p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3); p.setColor(0xFFDADCE0); p.setAlpha((int) (210 * z));
+            r2.set(r); r2.inset(-4, -4); c.drawRoundRect(r2, 18, 18, p); p.setStyle(Paint.Style.FILL); p.setAlpha(255); }
+        float la = q.hasBanner ? z : 1;
+        if (la > 0) center(c, q.label, x + w / 2, y + h + 31, 16, ((int) (255 * la) << 24) | (mix(DIM, TXT, z) & 0xFFFFFF), z > .5f ? med : reg, w);
     }
 
     private void drawCard(Canvas c, Card q, float x, float y, float w, float h, float z, float f, boolean small, boolean mixed) {
@@ -359,9 +374,10 @@ final class HomeView extends View {
         Images.Img i = a.images.get(q.image, 288, 162);
         if (i != null) {
             if (z > 0) { p.setShader(null); p.setColor(i.tint); p.setAlpha((int) (60 * z)); RectF o = r2; o.set(r); o.inset(-10, -10); c.drawRoundRect(o, rad + 10, rad + 10, p); }
-            BitmapShader s = i.s;
-            m.setScale(r.width() / i.b.getWidth(), r.height() / i.b.getHeight()); m.postTranslate(r.left, r.top); s.setLocalMatrix(m);
-            sh.setShader(s); c.drawRoundRect(r, rad, rad, sh);
+            // se escala el lienzo y no el shader: tocar su matriz obliga a crearlo de nuevo en cada fotograma
+            float sx = r.width() / i.b.getWidth(), sy = r.height() / i.b.getHeight();
+            c.save(); c.translate(r.left, r.top); c.scale(sx, sy); r2.set(0, 0, i.b.getWidth(), i.b.getHeight());
+            sh.setShader(i.s); c.drawRoundRect(r2, rad / sx, rad / sy, sh); c.restore();
         } else {
             p.setShader(null); p.setColor(0xFF2A2C30); c.drawRoundRect(r, rad, rad, p);
             center(c, q.title, r.centerX(), r.centerY() + 6, 16, DIM, reg, w - 24);
@@ -432,11 +448,11 @@ final class HomeView extends View {
     }
 
     private void drawDetail(Canvas c, float k) {
-        Card q = detail; c.drawColor(BG);
+        Card q = detail;
         Images.Img i = a.images.get(q.image, 960, 540); if (i == null) i = a.images.get(q.image, 288, 162);
         p.setShader(null); p.setColor(0xFF000000);
         if (i != null) { p.setAlpha(150); r.set(0, 0, 1280, 720); c.drawBitmap(i.b, null, r, p); }
-        p.setAlpha(255); p.setShader(gLeft); c.drawRect(0, 0, 1280, 720, p); p.setShader(gBottom); c.drawRect(0, 0, 1280, 720, p); p.setShader(null);
+        p.setAlpha(255); p.setShader(gLeft); c.drawRect(0, 0, 900, 720, p); p.setShader(gBottom); c.drawRect(0, 260, 1280, 720, p); p.setShader(null);
         r.set(LEFT, 64, LEFT + 36, 100); c.drawBitmap(q.app.icon, null, r, p);
         text(c, q.app.label, LEFT + 50, 90, 21, TXT, med, 600);
         float y = 124;

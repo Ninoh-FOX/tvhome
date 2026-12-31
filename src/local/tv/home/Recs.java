@@ -141,7 +141,7 @@ final class Recs {
                 JSONObject o = best.get(cr);
                 if (o == null) {
                     // apaisadas primero y el cartel solo como reserva; bannerImage no: es una tira de 1900x400
-                    JSONObject v = m.optJSONObject("trailer"), cov = m.optJSONObject("coverImage"); String img = Images.art(cr) + (v != null && "youtube".equals(v.optString("site")) && !v.isNull("id") ? " https://i.ytimg.com/vi/" + v.optString("id") + "/maxresdefault.jpg" : "")
+                    JSONObject v = m.optJSONObject("trailer"), cov = m.optJSONObject("coverImage"); String img = Images.art(cr) + (v != null && "youtube".equals(v.optString("site")) && !v.isNull("id") ? " https://i.ytimg.com/vi/" + v.optString("id") + "/hqdefault.jpg" : "")
                             + (cov == null || cov.isNull("extraLarge") ? "" : " " + cov.optString("extraLarge"));
                     best.put(cr, o = new JSONObject().put("cr", cr).put("title", name).put("image", img).put("score", 0).put("from", new JSONObject())
                             .put("desc", m.isNull("description") ? "" : m.optString("description").replaceAll("<[^>]*>", "").replace("&amp;", "&").replace("&quot;", "\"").replace("&#039;", "'").replaceAll("\\s*\\n\\s*", "\n").trim())

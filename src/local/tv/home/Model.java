@@ -17,8 +17,10 @@ final class Model {
     /** Una app sin abrir en este tiempo no aparece en "Que ver". */
     static final long USED_WINDOW = 30 * DAY;
 
+    static final int APP_COLS = 5; // imagenes por fila en Aplicaciones
+
     static final class App {
-        String pkg, label; ComponentName cn; Bitmap icon; long lastUsed; boolean system, hidden; String input; /* id de entrada HDMI, si lo es */
+        String pkg, label; ComponentName cn; Bitmap icon, banner; boolean hasBanner; long lastUsed; boolean system, hidden; String input; /* id de entrada HDMI, si lo es */
     }
     static final class Card implements Cloneable {
         String why; // "Porque has visto..."
@@ -103,9 +105,9 @@ final class Model {
                 if (!f.cards.isEmpty()) p.rows.add(f);
             }
         }
-        for (int i = 0; i < all.size(); i += 9) {
+        for (int i = 0; i < all.size(); i += APP_COLS) {
             Row r = new Row(); r.kind = Row.APPS; r.title = i == 0 ? "Todas las aplicaciones" : "";
-            r.apps.addAll(all.subList(i, Math.min(all.size(), i + 9)));
+            r.apps.addAll(all.subList(i, Math.min(all.size(), i + APP_COLS)));
             ap.rows.add(r);
         }
         return new Page[]{home, mov, ser, ap};
@@ -213,7 +215,7 @@ final class Model {
                     a.label = String.valueOf(ri.loadLabel(pm));
                     a.cn = new ComponentName(pkg, ri.activityInfo.name);
                     a.system = (ri.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-                    a.icon = icon(pm, ri);
+                    a.icon = icon(pm, ri); banner(pm, ri, a);
                     iconCache.put(pkg + ver, a);
                 }
                 UsageStats u = use.get(pkg);
@@ -235,7 +237,7 @@ final class Model {
             + "com.antena3.atresplayer.tv,com.esaba.downloader,com.crunchyroll.crunchyroid,org.xbmc.kodi,tv.galgo.animebox,"
             + "com.koriki.mirror,com.android.vending";
 
-    /** Icono circular de 116 px: el adaptable si existe; si no, icono o banner sobre fondo de su color. */
+    /** Icono circular de 116 px: el adaptable si existe; si no, el icono sobre fondo de su color. */
     private Bitmap icon(PackageManager pm, ResolveInfo ri) {
         final int S = 116;
         Bitmap b = Bitmap.createBitmap(S, S, Bitmap.Config.ARGB_8888);
@@ -252,16 +254,13 @@ final class Model {
                 for (Drawable l : new Drawable[]{ad.getBackground(), ad.getForeground()})
                     if (l != null) { l.setBounds(-e, -e, S + e, S + e); l.draw(q); }
             } else {
-                Drawable ban = ri.activityInfo.loadBanner(pm);
-                if (ban == null) ban = ri.activityInfo.applicationInfo.loadBanner(pm);
-                Drawable use = d; float w = S * .72f, h = w;
-                if (ban != null && pm.getApplicationIcon(ri.activityInfo.packageName) == null) { use = ban; h = w * 9 / 16; }
+                float w = S * .72f;
                 Bitmap t = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888);
-                use.setBounds(0, 0, 48, 48); use.draw(new Canvas(t));
+                d.setBounds(0, 0, 48, 48); d.draw(new Canvas(t));
                 int corner = t.getPixel(4, 24); t.recycle();
-                if (Color.alpha(corner) > 240) { q.drawColor(corner); w = h = S; } else q.drawColor(0xFFFFFFFF);
-                use.setBounds((int) ((S - w) / 2), (int) ((S - h) / 2), (int) ((S + w) / 2), (int) ((S + h) / 2));
-                use.draw(q);
+                if (Color.alpha(corner) > 240) { q.drawColor(corner); w = S; } else q.drawColor(0xFFFFFFFF);
+                d.setBounds((int) ((S - w) / 2), (int) ((S - w) / 2), (int) ((S + w) / 2), (int) ((S + w) / 2));
+                d.draw(q);
             }
             p.setShader(new BitmapShader(sq, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
         } catch (Throwable e) { p.setColor(0xFF3C4043); }
@@ -269,12 +268,47 @@ final class Model {
         return b;
     }
 
+    /** Imagen apaisada de Aplicaciones: el banner de la app; si no trae, su icono sobre un fondo de su color. */
+    private static void banner(PackageManager pm, ResolveInfo ri, App a) {
+        final int W = 320, H = 180;
+        Bitmap b = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888); Canvas q = new Canvas(b);
+        try {
+            Drawable d = ri.activityInfo.loadBanner(pm);
+            if (d == null) d = ri.activityInfo.applicationInfo.loadBanner(pm);
+            float iw = d == null ? 0 : d.getIntrinsicWidth(), ih = d == null ? 0 : d.getIntrinsicHeight(); if (iw <= 0 || ih <= 0) { iw = W; ih = H; }
+            if (d instanceof AdaptiveIconDrawable || iw / ih < 1.2f) d = null; // han puesto el icono como banner
+            if (d != null) {
+                q.drawColor(0xFF2A2C30); // por si tiene transparencias
+                float sx = W / iw, sy = H / ih, big = Math.max(sx, sy), min = Math.min(sx, sy);
+                float s = big / min < 1.05f ? big : min; // casi 16:9 se recorta; lo demas cabe entero
+                int w = Math.round(iw * s), h = Math.round(ih * s), x = (W - w) / 2, y = (H - h) / 2;
+                d.setBounds(x, y, x + w, y + h); d.draw(q);
+                if (w < W || h < H) { q.drawColor(b.getPixel(x + 2, y + 2)); d.draw(q); } // los lados, del color de la imagen
+                a.hasBanner = true;
+            }
+        } catch (Throwable e) { Log.w(TAG, "banner " + a.pkg, e); }
+        if (!a.hasBanner) {
+            q = new Canvas(b); // el otro puede haber quedado recortado por un fallo a medias
+            long R = 0, G = 0, B = 0, n = 0;
+            for (int y = 4; y < a.icon.getHeight(); y += 8) for (int x = 4; x < a.icon.getWidth(); x += 8) {
+                int v = a.icon.getPixel(x, y); if (Color.alpha(v) < 200) continue;
+                R += Color.red(v); G += Color.green(v); B += Color.blue(v); n++;
+            }
+            q.drawColor(n == 0 ? 0xFF2A2C30 : Color.rgb(Math.max(36, (int) (R * .45f / n)), Math.max(36, (int) (G * .45f / n)), Math.max(36, (int) (B * .45f / n))));
+            q.drawBitmap(a.icon, null, new Rect(W / 2 - 58, H / 2 - 58, W / 2 + 58, H / 2 + 58), new Paint(Paint.FILTER_BITMAP_FLAG));
+        }
+        Bitmap o = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888); // esquinas ya redondeadas
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG); p.setShader(new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+        new Canvas(o).drawRoundRect(0, 0, W, H, 22, 22, p);
+        p.setShader(null); b.recycle(); a.banner = o;
+    }
+
     // ---- contenido publicado por las apps
     // buscar una columna por nombre recorre toda la lista: se hace una vez por consulta. Solo se usa dentro de load()
-    private static Cursor colsOf; private static final Map<String, Integer> cols = new HashMap<>();
-    private static int col(Cursor q, String k) { if (colsOf != q) { colsOf = q; cols.clear(); } Integer i = cols.get(k); if (i == null) cols.put(k, i = q.getColumnIndex(k)); return i; }
-    private static String s(Cursor q, String k) { int i = col(q, k); return i < 0 ? null : q.getString(i); }
-    private static long n(Cursor q, String k) { int i = col(q, k); return i < 0 || q.isNull(i) ? 0 : q.getLong(i); }
+    private Cursor colsOf; private final Map<String, Integer> cols = new HashMap<>();
+    private int col(Cursor q, String k) { if (colsOf != q) { colsOf = q; cols.clear(); } Integer i = cols.get(k); if (i == null) cols.put(k, i = q.getColumnIndex(k)); return i; }
+    private String s(Cursor q, String k) { int i = col(q, k); return i < 0 ? null : q.getString(i); }
+    private long n(Cursor q, String k) { int i = col(q, k); return i < 0 || q.isNull(i) ? 0 : q.getLong(i); }
 
     private static int num(String s) { try { return s == null ? 0 : Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return 0; } }
 

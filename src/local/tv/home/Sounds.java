@@ -27,7 +27,7 @@ final class Sounds {
         try {
             if (m && move == null) move = tone(520, 520, 45, .013); if (!m && ok == null) ok = tone(520, 780, 90, .016);
             AudioTrack t = m ? move : ok; if (t.getPlayState() != AudioTrack.PLAYSTATE_STOPPED) t.stop(); t.reloadStaticData(); t.play();
-        } catch (RuntimeException e) { android.util.Log.w(Model.TAG, "sonido", e); if (m) move = null; else ok = null; }
+        } catch (RuntimeException e) { android.util.Log.w(Model.TAG, "sonido", e); AudioTrack t = m ? move : ok; if (m) move = null; else ok = null; if (t != null) t.release(); }
     }
     /** Nota breve que se apaga sola; con dos tonos, el segundo entra a la mitad. */
     private static AudioTrack tone(double a, double b, int ms, double vol) {

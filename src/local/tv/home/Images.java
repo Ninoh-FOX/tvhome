@@ -21,9 +21,12 @@ final class Images {
     private final Map<String, Long> failed = new HashMap<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final File dir; private final Context c; private final Runnable changed;
+    private final LinkedBlockingDeque<Runnable> q = new LinkedBlockingDeque<Runnable>() { @Override public boolean offer(Runnable r) { return offerFirst(r); } };
+    private static final int PENDING = 40; // mas de lo que cabe en pantalla; lo mas viejo ya paso
+    private static final class Task implements Runnable { final String k; final Runnable r; Task(String k, Runnable r) { this.k = k; this.r = r; } @Override public void run() { r.run(); } }
     /** El ultimo pedido va primero: lo que se ve ahora importa mas que lo que ya paso. */
     private final ThreadPoolExecutor ex = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
-            new LinkedBlockingDeque<Runnable>() { @Override public boolean offer(Runnable r) { return offerFirst(r); } },
+            q,
             r -> new Thread(() -> { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); r.run(); }, "img"));
 
     Images(Context c, Runnable changed) {
@@ -40,17 +43,20 @@ final class Images {
         if (i != null) return i;
         Long f = failed.get(k);
         if (f != null && SystemClock.elapsedRealtime() - f < 60000) return null;
-        if (busy.add(k)) ex.execute(() -> {
+        if (!busy.add(k)) return null;
+        while (q.size() >= PENDING) { Runnable o = q.pollLast(); if (o instanceof Task) busy.remove(((Task) o).k); }
+        final int g = gen;
+        ex.execute(new Task(k, () -> {
             Img r = null; final boolean skipped = paused;
             try { if (!skipped) r = load(url, w, h); } catch (Throwable t) { android.util.Log.w(Model.TAG, "imagen " + Uri.parse(url).getHost() + " " + t); }
             final Img done = r;
             main.post(() -> {
                 busy.remove(k); if (skipped && !paused) { changed.run(); return; } if (paused) return; // fuera de Inicio no se vuelve a llenar la memoria
                 if (done != null) { done.at = SystemClock.uptimeMillis(); mem.put(k, done); failed.remove(k); }
-                else failed.put(k, SystemClock.elapsedRealtime());
+                else if (g == gen) failed.put(k, SystemClock.elapsedRealtime());
                 changed.run();
             });
-        });
+        }));
         return null;
     }
 
@@ -58,7 +64,8 @@ final class Images {
     void pause() { paused = true; mem.evictAll(); }
     void resume() { paused = false; retry(); }
     void close() { pause(); ex.shutdownNow(); }
-    void retry() { failed.clear(); }
+    private int gen; // un fallo de antes de recuperar la red no cuenta
+    void retry() { gen++; failed.clear(); }
 
     private Img load(String url, int w, int h) throws Exception {
         byte[] d = null;
@@ -136,12 +143,13 @@ final class Images {
         StringBuilder n = new StringBuilder();
         for (byte x : MessageDigest.getInstance("SHA-1").digest(u.getBytes("UTF-8"))) n.append(String.format("%02x", x));
         File f = new File(dir, n.toString());
-        if (f.length() > 0) { f.setLastModified(System.currentTimeMillis()); try { return java.nio.file.Files.readAllBytes(f.toPath()); } catch (IOException e) { /* borrada entre medias: se descarga */ } }
+        if (f.length() > 0) { f.setLastModified(System.currentTimeMillis()); try { byte[] d = java.nio.file.Files.readAllBytes(f.toPath()); if (image(d)) return d; f.delete(); } catch (IOException e) { /* borrada entre medias: se descarga */ } }
         HttpURLConnection h = (HttpURLConnection) new URL(u).openConnection();
         h.setConnectTimeout(8000); h.setReadTimeout(10000);
         try {
             if (h.getResponseCode() != 200) throw new FileNotFoundException("" + h.getResponseCode());
             byte[] d; try (InputStream in = h.getInputStream()) { d = read(in); }
+            if (!image(d)) throw new IOException("no es una imagen"); // una pagina de aviso no se guarda
             try { // "Borrar cache" en los ajustes se lleva tambien la carpeta; y sin poder guardar, la imagen se ve igual
                 dir.mkdirs(); File t = File.createTempFile("img", ".tmp", dir);
                 try (OutputStream o = new FileOutputStream(t)) { o.write(d); } catch (IOException e) { t.delete(); throw e; }
@@ -150,6 +158,7 @@ final class Images {
             return d;
         } finally { h.disconnect(); }
     }
+    private static boolean image(byte[] d) { BitmapFactory.Options o = new BitmapFactory.Options(); o.inJustDecodeBounds = true; BitmapFactory.decodeByteArray(d, 0, d.length, o); return o.outWidth > 0; }
     static byte[] read(InputStream in) throws IOException {
         ByteArrayOutputStream o = new ByteArrayOutputStream(); byte[] b = new byte[16384]; int n;
         while ((n = in.read(b)) > 0) { o.write(b, 0, n); if (o.size() > MAX) throw new IOException("grande"); }

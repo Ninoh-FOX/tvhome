@@ -28,7 +28,7 @@ public class PanelActivity extends Activity {
         add(R.drawable.ic_mirror, "Modo espejo", "Ver el móvil en la tele", () -> startActivity(new Intent(this, MirrorActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
         add(R.drawable.ic_apps, "Aplicaciones", null, () -> go(Settings.ACTION_APPLICATION_SETTINGS));
         add(R.drawable.ic_ambient, "Salvapantallas", null, () -> { final Context c = getApplicationContext();
-            new Thread(() -> { try { UpdateJob.shell(c, UpdateJob.DREAM, false); } catch (Exception e) { Log.w(Model.TAG, "salvapantallas", e); } }).start(); });
+            new Thread(() -> { try { UpdateJob.dream(c); } catch (Exception e) { Log.w(Model.TAG, "salvapantallas", e); } }).start(); });
         add(R.drawable.ic_settings, "Todos los ajustes", null, () -> go(Settings.ACTION_SETTINGS));
         setContentView(v = new Panel(this)); v.requestFocus();
     }
